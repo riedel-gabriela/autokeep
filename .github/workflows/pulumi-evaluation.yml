@@ -59,7 +59,8 @@ jobs:
         shell: bash
         run: |
           state_dir=$(mktemp -d)
-          export PULUMI_CONFIG_PASSPHRASE=$(openssl rand -hex 32)
+          PULUMI_CONFIG_PASSPHRASE=$(openssl rand -hex 32)
+          export PULUMI_CONFIG_PASSPHRASE
           export PULUMI_BACKEND_URL="file://$state_dir"
           pulumi stack init dev --non-interactive
           pulumi config set aws:region us-east-1 --stack dev --non-interactive
