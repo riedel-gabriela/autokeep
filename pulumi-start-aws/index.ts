@@ -7,10 +7,15 @@ import { extname, relative, resolve, sep } from 'node:path';
 const stack = pulumi.getStack();
 if (!['dev', 'prod'].includes(stack)) throw new Error('Use a stack dev ou prod.');
 const config = new pulumi.Config();
+const resourcePrefix = config.get('resourcePrefix') ?? 'autokeep';
+if (!/^[a-z][a-z0-9-]{1,29}$/.test(resourcePrefix))
+  throw new Error(
+    'resourcePrefix deve ter de 2 a 30 caracteres: letras minúsculas, números e hífen.',
+  );
 const adoptExisting = config.getBoolean('adoptExisting') === true;
 const expectedAccountId = config.get('accountId');
-const tableName = config.get('tableName') ?? `autokeep-${stack}`;
-const functionName = config.get('functionName') ?? `autokeep-api-${stack}`;
+const tableName = config.get('tableName') ?? `${resourcePrefix}-${stack}`;
+const functionName = config.get('functionName') ?? `${resourcePrefix}-api-${stack}`;
 const externalRoleArn = config.get('roleArn');
 const hostingEnabled = config.getBoolean('hostingEnabled') === true;
 const customDomainEnabled = stack === 'prod' && config.getBoolean('customDomainEnabled') === true;
@@ -41,7 +46,7 @@ const adoption = (id: string): pulumi.CustomResourceOptions => ({
   ...(adoptExisting ? { import: id } : {}),
 });
 if (aws.config.region !== 'us-east-1') throw new Error('Configure aws:region como us-east-1.');
-if (tableName !== `autokeep-${stack}` || functionName !== `autokeep-api-${stack}`)
+if (tableName !== `${resourcePrefix}-${stack}` || functionName !== `${resourcePrefix}-api-${stack}`)
   throw new Error('Os recursos devem corresponder à stack selecionada.');
 if (adoptExisting && (!expectedAccountId || !externalRoleArn))
   throw new Error('A adoção exige accountId e roleArn da conta que possui os recursos existentes.');
@@ -306,7 +311,7 @@ if (pushEnabled) {
   const rule = new aws.cloudwatch.EventRule(
     'maintenance-push',
     {
-      name: 'autokeep-dev-maintenance-push',
+      name: `${resourcePrefix}-dev-maintenance-push`,
       scheduleExpression: 'rate(15 minutes)',
     },
     { provider },
@@ -365,7 +370,7 @@ if (hostingEnabled) {
   if (!existsSync(webPath))
     throw new Error('Execute npm run build antes de ativar hostingEnabled.');
 
-  const bucketName = pulumi.interpolate`autokeep-${stack}-web-${accountId}`;
+  const bucketName = pulumi.interpolate`${resourcePrefix}-${stack}-web-${accountId}`;
   const bucket = new aws.s3.BucketV2(
     'web',
     {
@@ -396,7 +401,7 @@ if (hostingEnabled) {
   const originAccess = new aws.cloudfront.OriginAccessControl(
     'web-origin-access',
     {
-      name: `autokeep-${stack}-web`,
+      name: `${resourcePrefix}-${stack}-web`,
       description: 'Private S3 access for AutoKeep CloudFront distribution',
       originAccessControlOriginType: 's3',
       signingBehavior: 'always',
@@ -424,7 +429,7 @@ if (hostingEnabled) {
   const httpApi = new aws.apigatewayv2.Api(
     'http-api',
     {
-      name: `autokeep-${stack}-http`,
+      name: `${resourcePrefix}-${stack}-http`,
       protocolType: 'HTTP',
       description: 'AutoKeep application API',
     },
@@ -474,7 +479,7 @@ if (hostingEnabled) {
   const spaRewrite = new aws.cloudfront.Function(
     'spa-rewrite',
     {
-      name: `autokeep-${stack}-spa-rewrite`,
+      name: `${resourcePrefix}-${stack}-spa-rewrite`,
       runtime: 'cloudfront-js-2.0',
       comment: 'Serve index.html for production client-side routes',
       publish: true,

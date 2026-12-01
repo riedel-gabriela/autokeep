@@ -6,9 +6,8 @@ dist/
 *.log
 .DS_Store
 .pulumi/
-Pulumi.*.yaml
-!pulumi-start-aws/Pulumi.dev.yaml
-!pulumi-start-aws/Pulumi.prod.yaml
+Pulumi.*.yaml*
+!**/Pulumi.*.example.yaml
 tmp/
 coverage/
 .aws-sam/

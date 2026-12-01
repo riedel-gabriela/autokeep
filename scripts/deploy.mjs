@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { refreshDeploymentConfig } from './deployment-config.mjs';
 
 // CD publishes application artifacts only. Infrastructure changes need manual review.
 export function validateDeploymentPreview(preview, stack, staticBucketName) {
@@ -41,10 +42,8 @@ export function deploy(stack) {
   if (!['dev', 'prod'].includes(stack)) throw new Error('Use dev ou prod.');
   const directory = mkdtempSync(join(tmpdir(), 'autokeep-deploy-'));
   const plan = join(directory, 'plan.json');
-  const target = `riedel-gabriela-org/autokeep/${stack}`;
-  // Published stacks deliberately use adoption presets, separate from new-account defaults.
-  const configFile = ['--config-file', `deployments/${stack}.yaml`];
   try {
+    const target = refreshDeploymentConfig(stack);
     let staticBucketName;
     if (stack === 'prod') {
       const output = spawnSync(
@@ -63,16 +62,7 @@ export function deploy(stack) {
     }
     const preview = spawnSync(
       'pulumi',
-      [
-        'preview',
-        '--stack',
-        target,
-        ...configFile,
-        '--save-plan',
-        plan,
-        '--json',
-        '--non-interactive',
-      ],
+      ['preview', '--stack', target, '--save-plan', plan, '--json', '--non-interactive'],
       { cwd: 'pulumi-start-aws', encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
     );
     if (preview.stderr) process.stderr.write(preview.stderr);
@@ -85,7 +75,6 @@ export function deploy(stack) {
         'up',
         '--stack',
         target,
-        ...configFile,
         '--plan',
         plan,
         '--yes',

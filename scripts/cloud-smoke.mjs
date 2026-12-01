@@ -3,11 +3,14 @@ import { readFileSync } from 'node:fs';
 
 const [stack, address] = process.argv.slice(2);
 assert.ok(['dev', 'prod'].includes(stack), 'Use dev ou prod.');
-const origin = new URL(address).origin;
+const url = new URL(address);
+const origin = url.origin;
 assert.ok(
-  stack === 'prod'
-    ? origin === 'https://autokeep.negoci.online'
-    : /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin),
+  address === origin &&
+    !url.username &&
+    !url.password &&
+    url.protocol === 'https:' &&
+    (stack === 'prod' || /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin)),
   'URL fora do ambiente esperado.',
 );
 const expectedAssets = [
