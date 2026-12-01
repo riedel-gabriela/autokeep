@@ -72,3 +72,27 @@ automático; falhas exigem revisão. Deploys são serializados e não cancelados
 no meio por outro push. Créditos não são limite técnico de consumo.
 
 Resultados executados e limites: [validação](validation.md).
+
+## Preview para avaliação
+
+O workflow **Avaliação Pulumi** é manual e roda apenas em `main`. Os testes
+com AWS simulada funcionam assim que o arquivo chega à branch padrão. Para
+habilitar o preview real, o responsável pelo projeto configura uma única vez:
+
+1. Em IAM, configure o provedor OIDC `https://token.actions.githubusercontent.com`
+   com público `sts.amazonaws.com`, ou reutilize o provedor existente.
+2. Crie uma role dedicada para o preview. Na política de confiança, autorize
+   `sts:AssumeRoleWithWebIdentity` para esse provedor e restrinja a audiência
+   a `sts.amazonaws.com` e o `sub` exato à `main` deste repositório. Use o
+   formato de `sub` configurado no seu repositório, conforme o
+   [guia de OIDC do GitHub](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws).
+   Comece sem anexar políticas de permissões. O preview de estado vazio consulta
+   a identidade via STS, que [dispensa permissões IAM](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html).
+3. Em **Settings → Secrets and variables → Actions → Variables**, cadastre
+   `AWS_PREVIEW_ROLE_ARN` com o ARN da role dedicada. Rode o workflow uma vez
+   para confirmar a autenticação e a geração do plano.
+
+O workflow usa estado local descartável, prefixo `avaliacao` e uma sessão AWS
+de 15 minutos. O plano fica no **Summary**. O professor só precisa de acesso
+de escrita ao repositório para clicar em **Run workflow**. A autenticação é
+separada do deploy e não usa as chaves de produção.
