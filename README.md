@@ -50,9 +50,12 @@ Veja detalhes de [Docker, Codespaces, testes e SAM](docs/development.md).
 
 ## Avaliar Pulumi pelo GitHub
 
-No repositório, abra **Actions → Avaliação Pulumi → Run workflow**, selecione
-`main` e execute. O resultado aparece em **Summary**. O botão requer acesso
-de escrita ao repositório e o workflow precisa estar na branch padrão.
+1. Entre no GitHub com a conta que recebeu acesso de colaborador ao AutoKeep.
+2. Abra **Actions → Avaliação Pulumi → Run workflow**, selecione `main` e clique
+   em **Run workflow**. Não há campos para preencher.
+3. Abra a execução mais recente e confira **Summary**. A etapa **Testar Pulumi
+   com AWS simulada** deve passar. O preview de uma stack dev vazia deve mostrar
+   10 criações planejadas (8 recursos AWS, mais a stack e o provider).
 
 Os testes com AWS simulada rodam sem configuração. Quando o responsável
 [habilita a role de avaliação](docs/continuous-deployment.md#preview-para-avaliação),
