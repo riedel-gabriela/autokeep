@@ -1,136 +1,179 @@
-# Infraestrutura AWS do AutoKeep
+# Infraestrutura AWS
 
-O Pulumi adota as tabelas `autokeep-dev`/`autokeep-prod` e as Lambdas
-`autokeep-api-dev`/`autokeep-api-prod` existentes na conta `672791231338`, em
-`us-east-1`. O código e ambiente das duas funções são gerenciados pela stack.
+O modo padrão cria a infraestrutura na conta autenticada. Account ID é
+obtido via STS, e Pulumi cria a execution role da Lambda. Nenhuma configuração
+de conta, credencial, segredo OAuth ou estado Pulumi é necessário no clone.
+Arquivos `Pulumi.<stack>.yaml` e seus backups são locais e ignorados pelo Git.
 
-```text
-dev:  navegador → Function URL da Lambda → DynamoDB dev
-                  (frontend e API)
+## Avaliar dev numa conta própria
 
-prod: navegador → Route 53 → CloudFront → S3 privado
-                                     └→ API Gateway HTTP → Lambda → DynamoDB prod
-```
+Requisitos: Node.js 22.12+, [Pulumi CLI](https://www.pulumi.com/docs/install/),
+AWS CLI e credenciais válidas da conta do operador. O CI usa Pulumi CLI 3.277.0.
+Para perfil próprio, use `aws configure --profile avaliacao` e
+`export AWS_PROFILE=avaliacao`. Variáveis AWS de outra conta devem ser removidas
+antes de usar esse perfil. Confira `aws sts get-caller-identity`.
 
-Dev reaproveita a Function URL existente, sem criar outra distribuição, bucket,
-API Gateway ou zona DNS. A produção mantém `autokeep.negoci.online`, com ACM
-e registros na zona delegada existente. Não crie outra zona para esse domínio.
-
-## Preparar e publicar
-
-Use o Codespace com os secrets AWS e autenticação Pulumi. Não copie secrets para
-o repositório, logs ou variáveis frontend. Confira a identidade:
-
-```sh
-aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output json
-```
-
-Na raiz do repositório:
+Na raiz do clone:
 
 ```sh
 npm ci
-npm test
-npm run test:integration
 npm run build
 npm run build:lambda
 cd pulumi-start-aws
 npm ci
-npm run check
-pulumi login
+pulumi login --local
+pulumi stack init dev
+pulumi config set aws:region us-east-1 --stack dev
+pulumi preview --stack dev --diff
 ```
 
-O zip da Lambda inclui o frontend para o ambiente dev. Gere sempre ambos os
-builds antes de atualizar qualquer stack.
+Se dev já existir nesse backend, selecione com `pulumi stack select dev`.
+O backend local pode solicitar senha de criptografia e não exige token Pulumi
+Cloud. Para usar seu próprio Cloud, use `pulumi login https://api.pulumi.com`
+e inicialize `SUA_ORGANIZACAO/autokeep/dev` em vez da stack local.
 
-Desenvolvimento:
+Plano esperado: tabela DynamoDB, role e policy IAM, grupo de logs com retenção
+de 7 dias, Lambda, Function URL e duas permissões. São 8 recursos AWS, além da
+stack/provider. O zip inclui API e frontend. A tabela usa 5 RCU/5 WCU e TTL;
+Lambda usa Node.js 24, 256 MB. Dev não cria CDN, bucket, API Gateway, DNS ou OAuth.
+
+Não exige `accountId`, `roleArn`, nomes de recursos ou imports. Se houver outro
+AutoKeep na sua conta, isole os nomes **antes da criação**:
 
 ```sh
-pulumi preview --diff --stack dev
+pulumi config set autokeep:resourcePrefix avaliacao --stack dev
+pulumi preview --stack dev --diff
+```
+
+O plano usa `avaliacao-dev`, `avaliacao-api-dev` e os demais nomes derivados.
+Não altere prefixos de uma implantação existente sem revisar substituições.
+
+## Up e destroy de dev independente
+
+```sh
 pulumi up --stack dev
 pulumi stack output appUrl --stack dev
-```
-
-Abra a URL e clique em **Entrar**. É uma conta compartilhada de teste; não use
-dados pessoais reais. `NODE_ENV=development` e `DEV_LOGIN_ENABLED=true`
-habilitam o acesso simples no servidor, sem senha nem segredo OAuth de dev.
-
-Depois de validar o ambiente de desenvolvimento, publique produção:
-
-```sh
-pulumi preview --diff --stack prod
-pulumi up --stack prod
-pulumi stack output appUrl --stack prod
-```
-
-A produção define `NODE_ENV=production`, `DEV_LOGIN_ENABLED=false` e
-`AUTH_MODE=google`. Somente Google OAuth abre a sessão. A API também bloqueia
-`POST /api/auth/dev-login`, mesmo por chamada direta.
-
-Leia o preview completo. Substituição/remoção de tabela, Lambda, role ou DNS
-exige revisão dos dados e dependências. Builds não publicam sozinhos; `up`
-aplica a configuração e os artefatos gerados. Confira saldo e consumo antes e
-depois de mudanças; créditos e franquias não são teto rígido de gastos.
-
-## Deploy automático
-
-O workflow publica o pacote validado em dev e depois em prod somente na main.
-Secrets de GitHub Actions e execução real são necessários para ativá-lo. O CD
-bloqueia alterações de infraestrutura e aplica somente planos de atualização
-da aplicação. Veja [configuração e operação](../docs/continuous-deployment.md).
-
-## OAuth de produção
-
-`Pulumi.prod.yaml` referencia o Client ID e o ARN do segredo no Secrets Manager.
-O valor do segredo não vai no Pulumi, terminal ou frontend. A aplicação aceita
-texto puro ou JSON com uma das chaves `client_secret`, `GOOGLE_CLIENT_SECRET`
-ou `autokeep/google-oauth-client-secret`. Use o segredo do mesmo cliente OAuth.
-A permissão da Lambda deve ficar restrita ao ARN configurado.
-
-```sh
-pulumi config set autokeep:googleClientId CLIENT_ID --stack prod
-pulumi config set autokeep:googleClientSecretArn ARN_DO_SEGREDO --stack prod
-pulumi stack output googleCallbackUrl --stack prod
-```
-
-Cadastre essa URL de callback no cliente OAuth do Google. Não crie outro
-segredo se o atual estiver correto. Recursos pagos adicionais exigem aprovação
-com estimativa de valor e frequência antes da criação.
-
-## Web Push opcional
-
-A aplicação mantém Web Push opcional. O processamento agendado é restrito à
-stack dev e exige habilitação explícita, chaves VAPID e `PUSH_SUBJECT`.
-Não habilite `pushEnabled` sem revisar requisitos, dependências, preview e custo.
-Notificações no app continuam disponíveis sem scheduler.
-
-## Parar desenvolvimento e remover infraestrutura
-
-Para parar somente o Docker local, na raiz:
-
-```sh
-npm run down
-```
-
-`pulumi destroy` não pausa serviços. Tabelas, funções e outros recursos têm
-`protect` e/ou `retainOnDelete`; o comando pode falhar por proteção ou reter
-recursos cobrando fora do estado. Não retire as proteções para contornar o erro.
-A stack adota recursos existentes: não garante reconstrução de todos os dados,
-roles ou recursos externos a partir de uma conta vazia.
-
-Antes de planejar qualquer exclusão:
-
-```sh
-pulumi stack --stack dev --show-urns
-pulumi preview --diff --stack dev
-```
-
-A limpeza deve conferir propriedade, dependências, dados, referência no código
-e uso real na AWS. Ambientes dev/prod separados não são redundância. A remoção
-de dados sem recuperação exige confirmação específica. Os comandos abaixo só
-se aplicam após revisão e autorização da destruição correspondente:
-
-```sh
+pulumi destroy --stack dev --preview-only --diff
 pulumi destroy --stack dev
 ```
 
-Não execute `destroy` em produção como procedimento de manutenção.
+Os comandos pedem confirmação. Up pode gerar cobrança conforme conta, franquia
+e uso; preview não aplica recursos. Dev independente não usa protect/retainOnDelete
+por padrão. Destroy apaga os dados e recursos, mantendo o cadastro da stack.
+Um novo up recria o banco vazio; não recupera dados. `npm run down`, na raiz,
+para somente os containers Docker e preserva o volume local.
+
+A Lambda dev deriva a origem HTTPS da Function URL do contexto emitido pela
+AWS na primeira requisição, sem confiar em headers fornecidos pelo cliente.
+O botão Entrar abre somente a conta compartilhada de teste.
+
+## Permissões necessárias
+
+A identidade do operador e a execution role são diferentes. O operador precisa
+de leitura/provisionamento dos recursos DynamoDB, IAM, CloudWatch Logs, Lambda,
+Function URL e permissões, incluindo `iam:PassRole`. Políticas organizacionais
+podem restringir essas operações. A role criada para a aplicação tem acesso
+somente aos itens da tabela e aos logs desse ambiente.
+
+Um preview bem-sucedido não comprova permissão para criar/apagar recursos.
+O código não exige uma política Administrator/PowerUser. Créditos não impõem
+teto técnico de consumo.
+
+## Produção na conta do operador
+
+Prod exige cliente Google OAuth próprio e segredo existente no Secrets Manager
+da mesma conta/região. Não copie IDs, ARNs ou credenciais de outra implantação.
+No seu backend, a partir desta pasta:
+
+```sh
+pulumi stack init prod
+pulumi config set aws:region us-east-1 --stack prod
+pulumi config set autokeep:hostingEnabled true --stack prod
+pulumi config set autokeep:appOrigin https://SEU_DOMINIO --stack prod
+pulumi config set autokeep:googleClientId SEU_CLIENT_ID --stack prod
+pulumi config set autokeep:googleClientSecretArn ARN_DO_SEU_SEGREDO --stack prod
+pulumi config set autokeep:customDomainEnabled true --stack prod
+pulumi config set autokeep:domainName SEU_DOMINIO --stack prod
+pulumi preview --stack prod --diff
+```
+
+Substitua os placeholders por sua configuração. HostedZoneId é opcional: se
+informado, importa a zona pública existente; caso contrário, propõe nova zona,
+cuja delegação deve ser feita no DNS pai. ACM aguarda validação DNS.
+Hosting cria S3 privado/OAC, CloudFront e API Gateway HTTP. Esses serviços,
+Route 53 e Secrets Manager podem gerar cobranças; revise o custo antes do up.
+A avaliação dev dispensa todos eles.
+
+Sem domínio próprio, use `customDomainEnabled=false`; a origem/callback OAuth
+precisa corresponder à URL CloudFront final. O primeiro provisionamento pode
+usar uma origem HTTPS provisória e, antes de testar login, atualizar appOrigin
+para a saída cloudFrontUrl e aplicar novamente. Durante essa configuração,
+login não fica operacional até origem e callback coincidirem.
+
+```sh
+pulumi up --stack prod
+pulumi stack output cloudFrontUrl --stack prod
+pulumi stack output googleCallbackUrl --stack prod
+```
+
+Registre o callback no Google. O valor do segredo nunca vai ao frontend/YAML:
+a Lambda o lê via Secrets Manager com permissão restrita ao ARN. Produção
+bloqueia o login dev e usa somente Google. Recursos prod têm protect por padrão.
+
+## Recuperar uma implantação já publicada
+
+Sua configuração pertence ao seu backend Pulumi. Depois de login e com acesso
+às suas stacks, na raiz do repositório:
+
+```sh
+export PULUMI_STACK_PREFIX="SUA_ORGANIZACAO/autokeep"
+node scripts/deployment-config.mjs dev
+node scripts/deployment-config.mjs prod
+```
+
+O script recupera a configuração salva no último deploy para os arquivos locais
+ignorados. Sobrescreve ajustes locais: use esse fluxo apenas para operar a versão
+já publicada. Para alterar infraestrutura, configure e revise manualmente.
+A compatibilidade com a versão antiga de adoção ativa adoptExisting somente
+quando a configuração recuperada contém accountId/roleArn e não define o modo;
+deriva domainName da origem já configurada quando necessário. Instalações
+independentes não são convertidas em adoção.
+
+Depois, na pasta `pulumi-start-aws`:
+
+```sh
+pulumi preview --stack "$PULUMI_STACK_PREFIX/dev" --diff
+pulumi up --stack "$PULUMI_STACK_PREFIX/dev"
+pulumi preview --stack "$PULUMI_STACK_PREFIX/prod" --diff
+pulumi up --stack "$PULUMI_STACK_PREFIX/prod"
+```
+
+A adoção importa tabela, Lambda, URL/permissões existentes e usa role externa
+**da mesma conta**. AccountId restringe o provider à conta esperada. Não serve
+para reconstruir uma conta vazia. Protect/retainOnDelete continuam preservando
+os recursos adotados: não use destroy para pausar essa implantação nem retire
+proteções para contornar erros. Para somente inspecionar uma desativação:
+
+```sh
+pulumi destroy --stack "$PULUMI_STACK_PREFIX/dev" --preview-only --diff
+```
+
+## Opções
+
+| Configuração autokeep                                      | Uso                                                                                                     |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| resourcePrefix                                             | autokeep por padrão; 2–30 caracteres minúsculos, números ou hífen                                       |
+| adoptExisting                                              | false por padrão; imports apenas quando true                                                            |
+| accountId / roleArn                                        | Opcionais/ausentes na instalação independente; exigidos na adoção                                       |
+| tableName / functionName                                   | Nomes derivados do prefixo/stack; compatibilidade com configurações antigas                             |
+| protectResources                                           | false em dev independente; true em prod/adoção. RetainOnDelete somente na adoção                        |
+| hostingEnabled                                             | false em dev; true em prod                                                                              |
+| customDomainEnabled / domainName / hostedZoneId            | DNS/ACM opcionais em prod; hostedZoneId adota zona existente                                            |
+| appOrigin                                                  | Origem HTTPS da aplicação; obrigatória em prod                                                          |
+| googleClientId / googleClientSecretArn                     | Configuração OAuth própria, obrigatória em prod                                                         |
+| pushEnabled / pushPublicKey / pushPrivateKey / pushSubject | Push opcional em dev. Chave privada como secret Pulumi; configure appOrigin com appUrl antes de agendar |
+
+Testes, previews e limites: [validação](../docs/validation.md).
+Configuração de Actions: [CI/CD](../docs/continuous-deployment.md).
+Referências oficiais: [config refresh](https://www.pulumi.com/docs/iac/cli/commands/pulumi_config_refresh/)
+e [identidade AWS](https://www.pulumi.com/registry/packages/aws/api-docs/getcalleridentity/).

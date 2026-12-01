@@ -10,7 +10,18 @@ for (const name of names) {
 const env = { ...process.env };
 delete env.GITHUB_TOKEN;
 delete env.GH_TOKEN;
-const repo = 'riedel-gabriela/autokeep';
+const repository = spawnSync(
+  'gh',
+  ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'],
+  {
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  },
+);
+if (repository.error || repository.status !== 0)
+  throw new Error('Não foi possível identificar o repositório atual.');
+const repo = repository.stdout.trim();
 const access = spawnSync('gh', ['api', `repos/${repo}/actions/secrets/public-key`], {
   env,
   stdio: ['ignore', 'ignore', 'inherit'],
