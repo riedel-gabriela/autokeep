@@ -14,6 +14,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Verificar credenciais no histórico
+        run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact=100 --log-opts=--all
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -28,7 +32,7 @@ jobs:
       - run: npm run check --prefix pulumi-start-aws
       - run: npm test --prefix pulumi-start-aws
       - name: Guardar o pacote validado para promoção
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PULUMI_STACK_PREFIX != '' && vars.AWS_ACCOUNT_ID != ''
         uses: actions/upload-artifact@v4
         with:
           name: application-${{ github.sha }}
@@ -40,7 +44,7 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PULUMI_STACK_PREFIX != '' && vars.AWS_ACCOUNT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -48,7 +52,8 @@ jobs:
       cancel-in-progress: false
     environment:
       name: production
-      url: https://autokeep.negoci.online
+    env:
+      PULUMI_STACK_PREFIX: ${{ vars.PULUMI_STACK_PREFIX }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v7
@@ -76,32 +81,25 @@ jobs:
       - uses: pulumi/actions@v6
         with:
           pulumi-version: '3.277.0'
-      - name: Ler a conta esperada do ambiente publicado
-        id: deployment-config
-        env:
-          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
-        run: |
-          ACCOUNT_ID=$(pulumi -C pulumi-start-aws config get accountId --stack riedel-gabriela-org/autokeep/prod --config-file deployments/prod.yaml)
-          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || exit 1
-          echo "account-id=$ACCOUNT_ID" >> "$GITHUB_OUTPUT"
       - uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: ${{ steps.deployment-config.outputs.account-id }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
           mask-aws-account-id: true
       - name: Publicar e testar dev
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
           node scripts/deploy.mjs dev
-          APP_URL=$(pulumi -C pulumi-start-aws stack output appUrl --stack riedel-gabriela-org/autokeep/dev)
+          APP_URL=$(pulumi -C pulumi-start-aws stack output appUrl --stack "$PULUMI_STACK_PREFIX/dev")
           node scripts/cloud-smoke.mjs dev "$APP_URL"
       - name: Promover o mesmo pacote e testar produção
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
           node scripts/deploy.mjs prod
-          node scripts/cloud-smoke.mjs prod https://autokeep.negoci.online
+          APP_URL=$(pulumi -C pulumi-start-aws stack output appUrl --stack "$PULUMI_STACK_PREFIX/prod")
+          node scripts/cloud-smoke.mjs prod "$APP_URL"

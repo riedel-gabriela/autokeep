@@ -3,7 +3,8 @@
   "image": "mcr.microsoft.com/devcontainers/typescript-node:5-24-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:4": {},
-    "ghcr.io/devcontainers/features/aws-cli:1": {}
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
   },
   "forwardPorts": [8080],
   "portsAttributes": {
@@ -12,6 +13,9 @@
       "onAutoForward": "notify"
     }
   },
-  "postCreateCommand": "npm ci",
-  "remoteUser": "node"
+  "postCreateCommand": "npm ci && bash -o pipefail -c 'curl -fsSL https://get.pulumi.com | sh -s -- --version 3.277.0'",
+  "remoteUser": "node",
+  "remoteEnv": {
+    "PATH": "/home/node/.pulumi/bin:${containerEnv:PATH}"
+  }
 }

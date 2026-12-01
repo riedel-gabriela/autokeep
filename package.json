@@ -12,7 +12,7 @@
     "down": "node scripts/dev.mjs down",
     "build": "tsc --noEmit && vite build",
     "build:lambda": "node scripts/build-lambda.mjs",
-    "format": "prettier --write src scripts package.json tsconfig.json vite.config.ts compose.yaml index.html README.md docs/implementation.md docs/openapi.local.yaml",
+    "format": "prettier --write src scripts package.json tsconfig.json vite.config.ts compose.yaml index.html README.md CHANGELOG.md docs pulumi-start-aws/README.md",
     "test": "node --import tsx --test tests/*.test.ts tests/*.test.mjs",
     "test:integration": "node scripts/test-integration.mjs",
     "test:lambda": "node scripts/test-integration.mjs lambda",

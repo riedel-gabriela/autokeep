@@ -1,10 +1,8 @@
-# Modelagem da garagem pessoal
+# Modelo de dados
 
-Este documento descreve a implementação atual e substitui a especificação PDF
-com escopo antigo e os diagramas estáticos anteriores. O histórico Git preserva
-os documentos substituídos. O contrato de rotas está em
-[openapi.local.yaml](openapi.local.yaml); os requisitos e pendências estão em
-[milestone-audit.md](milestone-audit.md).
+Entidades lógicas e chaves DynamoDB da garagem pessoal. Os requisitos, regras
+e diagramas funcionais estão na [especificação](specification.md); os schemas
+e rotas estão no [OpenAPI](openapi.local.yaml).
 
 ## Relações lógicas
 
@@ -73,20 +71,4 @@ fazem múltiplas escritas; os testes sequenciais não comprovam atomicidade sob
 concorrência. Essa limitação deve ser tratada antes de adicionar ingestão
 contínua/automática de leituras.
 
-## Regras implementadas
-
-- Óleo mineral: 5.000 km; semissintético: 8.000 km; sintético: 12.000 km.
-- Prazo temporal: 365 dias; vale o primeiro limite atingido.
-- Aviso preventivo: até 500 km ou 30 dias restantes.
-- Média diária calculada pelo intervalo entre a primeira e a última das três
-  leituras reais mais recentes, com intervalo mínimo de um dia.
-- Hodômetro previsto é estimativa; não substitui o valor real informado.
-- Calibração solicitada em modo manual com menos de três leituras e pelo menos
-  30 dias desde a última atualização.
-- Arquivamento oculta o veículo e preserva histórico e auditoria.
-- Notificações no app são avaliadas sob demanda; não existe envio real de e-mail.
-
-Novas leituras e veículos aceitam somente entrada manual. A origem OBD2 é
-preservada apenas na tipagem e nos registros legados.
-GPS, Bluetooth automático e offline mobile são propostas, não capacidades
-publicadas; veja [estudo mobile](gps-study.md).
+As regras de cálculo e consistência estão na [especificação](specification.md#regras-de-negócio).
