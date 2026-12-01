@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { join } from 'node:path';
-import { createApp, runMaintenancePush } from '../src/server/app.js';
+import { functionUrlOrigin } from './origin.js';
 
 type FunctionUrlEvent = {
   rawPath: string;
@@ -11,25 +11,27 @@ type FunctionUrlEvent = {
   cookies?: string[];
   body?: string;
   isBase64Encoded?: boolean;
-  requestContext: { http: { method: string } };
+  requestContext: { domainName?: string; http: { method: string } };
 };
 
-const app = createApp();
-// Development reuses the existing Function URL, avoiding a second CDN and bucket.
+// Development serves its frontend through the Function URL.
 const developmentHosting =
   process.env.NODE_ENV === 'development' && process.env.DEV_LOGIN_ENABLED === 'true';
-if (developmentHosting) {
-  const webDirectory = join(__dirname, 'web');
-  app.use(express.static(webDirectory));
-  app.get('/{*path}', (_req, res) => res.sendFile(join(webDirectory, 'index.html')));
-}
 let server: Promise<Server> | undefined;
 
 function startServer() {
-  server ??= new Promise((resolve, reject) => {
-    const listener = createServer(app);
-    listener.once('error', reject);
-    listener.listen(0, '127.0.0.1', () => resolve(listener));
+  server ??= import('../src/server/app.js').then(({ createApp }) => {
+    const app = createApp();
+    if (developmentHosting) {
+      const webDirectory = join(__dirname, 'web');
+      app.use(express.static(webDirectory));
+      app.get('/{*path}', (_req, res) => res.sendFile(join(webDirectory, 'index.html')));
+    }
+    return new Promise<Server>((resolve, reject) => {
+      const listener = createServer(app);
+      listener.once('error', reject);
+      listener.listen(0, '127.0.0.1', () => resolve(listener));
+    });
   });
   return server;
 }
@@ -38,10 +40,19 @@ export async function handler(
   event: FunctionUrlEvent | { source: 'aws.events'; 'detail-type': 'Scheduled Event' },
 ) {
   if ('source' in event && event.source === 'aws.events') {
+    if (developmentHosting && !process.env.APP_ORIGIN)
+      throw new Error('Configure APP_ORIGIN antes de habilitar o agendamento de push em dev.');
+    const { runMaintenancePush } = await import('../src/server/app.js');
     await runMaintenancePush();
     return;
   }
   if (!('rawPath' in event)) return;
+  if (developmentHosting && !process.env.APP_ORIGIN) {
+    process.env.APP_ORIGIN = functionUrlOrigin(
+      event.requestContext.domainName,
+      process.env.AWS_REGION || 'us-east-1',
+    );
+  }
   const listener = await startServer();
   const port = (listener.address() as AddressInfo).port;
   const path = event.rawPath || '/';

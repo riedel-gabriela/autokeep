@@ -36,15 +36,17 @@ para os containers e preserva o volume. Os comandos de teste e build estão no
 [README](../README.md); a integração usa banco descartável e recusa endpoint cloud.
 
 O Pulumi publica frontend em S3 privado/CloudFront e API em API Gateway/Lambda.
-Dev serve frontend e API pela Function URL da Lambda existente, sem CDN adicional. Prod usa `autokeep.negoci.online`, com
-Route 53 e ACM. As tabelas e Lambdas existentes são adotadas. Consulte o
+Dev serve frontend e API pela Function URL da Lambda, sem CDN adicional. A produção
+publicada usa `autokeep.negoci.online`, com Route 53 e ACM. A configuração padrão
+cria recursos na conta autenticada; presets separados adotam os ambientes publicados. Consulte o
 [guia Pulumi](../pulumi-start-aws/README.md) e revise o preview antes de aplicar.
 
 ## Pendências conhecidas
 
 - Habilitar e validar push real em produção; push substitui e-mail no escopo acordado.
-- Ativar o CD implementado em `.github/workflows/ci.yml` e registrar execução real;
-  veja [continuous-deployment.md](continuous-deployment.md).
+- Validar o ciclo real up/destroy em uma conta independente, sem afetar os
+  ambientes publicados. Previews reais com estado vazio e das stacks existentes
+  passaram; veja [evidências e limites](pulumi-portability-validation.md).
 - Evidência em dispositivo real para entrega Web Push, responsividade e latência.
 - GPS, Bluetooth/OBD2 automático e operação offline são evoluções de produto.
 

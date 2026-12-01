@@ -1,5 +1,5 @@
 name: autokeep
-description: Adoção protegida da infraestrutura AWS existente do AutoKeep
+description: Infraestrutura AWS do AutoKeep, com criação independente ou adoção explícita
 runtime:
   name: nodejs
   options:
