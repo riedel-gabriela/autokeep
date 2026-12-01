@@ -7,7 +7,7 @@ const step = (type, name, op = 'same', changes) => ({
   op,
   detailedDiff:
     changes && Object.fromEntries(changes.map((key) => [key, { kind: 'update', inputDiff: true }])),
-  newState: { inputs: { bucket: 'autokeep-prod-web-672791231338' } },
+  newState: { inputs: { bucket: 'autokeep-prod-web-111122223333' } },
 });
 const lambda = 'aws:lambda/function:Function';
 const object = 'aws:s3/bucketObjectv2:BucketObjectv2';
@@ -16,12 +16,13 @@ test('CD permits code updates and static asset rotation in the existing stack', 
     {
       steps: [
         step('pulumi:pulumi:Stack', 'autokeep-prod'),
-        step(lambda, 'api', 'update', ['code', 'sourceCodeHash']),
+        step(lambda, 'api', 'update', ['code', 'sourceCodeHash', 'lastModified']),
         step(object, 'web-012345abcdef', 'create'),
         step(object, 'web-abcdef012345', 'delete'),
       ],
     },
     'prod',
+    'autokeep-prod-web-111122223333',
   );
 });
 test('CD blocks additional services, replacement, permissions and Lambda configuration changes', () => {
@@ -53,7 +54,15 @@ test('CD binds static writes to the existing bucket, including deletes', () => {
   const deletion = step(object, 'web-012345abcdef', 'delete');
   deletion.oldState = deletion.newState;
   delete deletion.newState;
-  validateDeploymentPreview({ steps: [deletion] }, 'prod');
+  validateDeploymentPreview({ steps: [deletion] }, 'prod', 'autokeep-prod-web-111122223333');
   deletion.oldState.inputs.bucket = 'outro-bucket';
-  assert.throws(() => validateDeploymentPreview({ steps: [deletion] }, 'prod'));
+  assert.throws(() =>
+    validateDeploymentPreview({ steps: [deletion] }, 'prod', 'autokeep-prod-web-111122223333'),
+  );
+});
+
+test('CD rejects static writes when the destination bucket was not read from the stack', () => {
+  assert.throws(() =>
+    validateDeploymentPreview({ steps: [step(object, 'web-012345abcdef', 'create')] }, 'prod'),
+  );
 });

@@ -7,27 +7,59 @@ import { extname, relative, resolve, sep } from 'node:path';
 const stack = pulumi.getStack();
 if (!['dev', 'prod'].includes(stack)) throw new Error('Use a stack dev ou prod.');
 const config = new pulumi.Config();
-const accountId = config.require('accountId');
-const tableName = config.require('tableName');
-const functionName = config.require('functionName');
-const roleArn = config.require('roleArn');
+const resourcePrefix = config.get('resourcePrefix') ?? 'autokeep';
+if (!/^[a-z][a-z0-9-]{1,29}$/.test(resourcePrefix))
+  throw new Error(
+    'resourcePrefix deve ter de 2 a 30 caracteres: letras minúsculas, números e hífen.',
+  );
+const adoptExisting = config.getBoolean('adoptExisting') === true;
+const expectedAccountId = config.get('accountId');
+const tableName = config.get('tableName') ?? `${resourcePrefix}-${stack}`;
+const functionName = config.get('functionName') ?? `${resourcePrefix}-api-${stack}`;
+const externalRoleArn = config.get('roleArn');
 const hostingEnabled = config.getBoolean('hostingEnabled') === true;
+const customDomainEnabled = stack === 'prod' && config.getBoolean('customDomainEnabled') === true;
+const domainName = customDomainEnabled ? config.require('domainName') : undefined;
 const googleClientId = config.get('googleClientId');
 const googleSecretArn = config.get('googleClientSecretArn');
 const pushEnabled = stack === 'dev' && config.getBoolean('pushEnabled') === true;
 const pushPublicKey = pushEnabled ? config.require('pushPublicKey') : '';
 const pushPrivateKey = pushEnabled ? config.requireSecret('pushPrivateKey') : pulumi.output('');
 const pushSubject = pushEnabled ? config.require('pushSubject') : '';
-if (aws.config.region !== 'us-east-1') throw new Error('A região autorizada é us-east-1.');
-if (tableName !== `autokeep-${stack}` || functionName !== `autokeep-api-${stack}`)
+const configuredDevOrigin = stack === 'dev' ? config.get('appOrigin') : undefined;
+if (
+  configuredDevOrigin &&
+  (new URL(configuredDevOrigin).origin !== configuredDevOrigin ||
+    !configuredDevOrigin.startsWith('https://'))
+)
+  throw new Error('appOrigin de dev deve ser uma origem HTTPS sem caminho ou barra final.');
+if (pushEnabled && !adoptExisting && !configuredDevOrigin)
+  throw new Error(
+    'Antes de habilitar push, configure appOrigin com a saída appUrl do primeiro up dev.',
+  );
+const safety = {
+  protect: config.getBoolean('protectResources') ?? (adoptExisting || stack === 'prod'),
+  retainOnDelete: adoptExisting,
+};
+const adoption = (id: string): pulumi.CustomResourceOptions => ({
+  ...safety,
+  ...(adoptExisting ? { import: id } : {}),
+});
+if (aws.config.region !== 'us-east-1') throw new Error('Configure aws:region como us-east-1.');
+if (tableName !== `${resourcePrefix}-${stack}` || functionName !== `${resourcePrefix}-api-${stack}`)
   throw new Error('Os recursos devem corresponder à stack selecionada.');
-if (roleArn !== `arn:aws:iam::${accountId}:role/${functionName}`)
-  throw new Error('Execution role diferente da identidade auditada.');
+if (adoptExisting && (!expectedAccountId || !externalRoleArn))
+  throw new Error('A adoção exige accountId e roleArn da conta que possui os recursos existentes.');
+if (!adoptExisting && externalRoleArn)
+  throw new Error('Remova roleArn: a instalação independente cria sua própria execution role.');
+if (externalRoleArn && !externalRoleArn.startsWith(`arn:aws:iam::${expectedAccountId}:role/`))
+  throw new Error('roleArn deve pertencer à conta configurada para adoção.');
 
 const provider = new aws.Provider('account', {
   region: 'us-east-1',
-  allowedAccountIds: [accountId],
+  ...(expectedAccountId ? { allowedAccountIds: [expectedAccountId] } : {}),
 });
+const accountId = aws.getCallerIdentityOutput({}, { provider }).accountId;
 
 function staticFiles(directory: string): string[] {
   return readdirSync(directory).flatMap((entry) => {
@@ -57,7 +89,7 @@ function mimeType(file: string): string {
   );
 }
 
-// Adoption only: import the existing IDs. Review a saved plan before applying.
+// Default: create resources in the authenticated account. Adoption must be explicit.
 const table = new aws.dynamodb.Table(
   'database',
   {
@@ -79,71 +111,38 @@ const table = new aws.dynamodb.Table(
   },
   {
     provider,
-    import: tableName,
-    protect: true,
-    retainOnDelete: true,
+    ...adoption(tableName),
     ignoreChanges: ['tags', 'tagsAll'],
   },
 );
 
 const lambdaCodePath = resolve(process.cwd(), '../dist/autokeep-lambda.zip');
 if (stack === 'dev' && hostingEnabled) {
-  throw new Error('Dev usa a Function URL existente; hostingEnabled deve ficar false.');
+  throw new Error('Dev usa Function URL; hostingEnabled deve ficar false.');
 }
-const devFunctionUrl =
-  stack === 'dev'
-    ? new aws.lambda.FunctionUrl(
-        'dev-url',
-        {
-          functionName,
-          authorizationType: 'NONE',
-          invokeMode: 'BUFFERED',
-        },
-        { provider, import: functionName, protect: true, retainOnDelete: true },
-      )
-    : undefined;
-if (stack === 'dev') {
-  new aws.lambda.Permission(
-    'dev-url-access',
-    {
-      function: functionName,
-      statementId: 'FunctionURLAllowPublicAccess',
-      action: 'lambda:InvokeFunctionUrl',
-      principal: '*',
-      functionUrlAuthType: 'NONE',
-    },
-    {
-      provider,
-      import: `${functionName}/FunctionURLAllowPublicAccess`,
-      protect: true,
-      retainOnDelete: true,
-    },
-  );
-  new aws.lambda.Permission(
-    'dev-url-invoke',
-    {
-      function: functionName,
-      statementId: 'FunctionURLAllowInvokeAction',
-      action: 'lambda:InvokeFunction',
-      principal: '*',
-      invokedViaFunctionUrl: true,
-    },
-    {
-      provider,
-      import: `${functionName}/FunctionURLAllowInvokeAction`,
-      protect: true,
-      retainOnDelete: true,
-    },
-  );
-}
+// For adopted dev, preserve its current origin without a Lambda/URL dependency cycle.
+// Fresh dev resolves its AWS-issued origin from requestContext on the first invocation.
 const appOrigin =
   stack === 'prod'
     ? pulumi.output(config.require('appOrigin'))
-    : devFunctionUrl!.functionUrl.apply((url) => url.replace(/\/$/, ''));
+    : adoptExisting
+      ? aws.lambda
+          .getFunctionUrlOutput({ functionName }, { provider })
+          .functionUrl.apply((url) => url.replace(/\/$/, ''))
+      : pulumi.output(configuredDevOrigin ?? '');
 if (stack === 'prod') {
-  const expectedArnPrefix = `arn:aws:secretsmanager:us-east-1:${accountId}:secret:`;
-  if (!hostingEnabled || !googleClientId || !googleSecretArn?.startsWith(expectedArnPrefix))
-    throw new Error('Produção exige hostingEnabled, googleClientId e googleClientSecretArn.');
+  if (!hostingEnabled || !googleClientId || !googleSecretArn)
+    throw new Error(
+      'Produção exige hostingEnabled, appOrigin, googleClientId e googleClientSecretArn; use dev para validar sem OAuth.',
+    );
+  accountId.apply((id) => {
+    if (!googleSecretArn.startsWith(`arn:aws:secretsmanager:us-east-1:${id}:secret:`))
+      throw new Error(
+        'googleClientSecretArn deve pertencer à conta AWS autenticada e à região us-east-1.',
+      );
+  });
+  if (customDomainEnabled && config.require('appOrigin') !== `https://${domainName}`)
+    throw new Error('appOrigin deve corresponder ao domainName configurado.');
   const origin = config.require('appOrigin');
   if (new URL(origin).origin !== origin || !origin.startsWith('https://'))
     throw new Error('appOrigin deve ser uma origem HTTPS sem caminho ou barra final.');
@@ -164,11 +163,72 @@ if (!existsSync(lambdaCodePath)) {
   throw new Error('Execute npm run build e npm run build:lambda antes do Pulumi.');
 }
 
+const executionRole = !adoptExisting
+  ? new aws.iam.Role(
+      'execution-role',
+      {
+        name: functionName,
+        assumeRolePolicy: JSON.stringify({
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Effect: 'Allow',
+              Principal: { Service: 'lambda.amazonaws.com' },
+              Action: 'sts:AssumeRole',
+            },
+          ],
+        }),
+      },
+      { provider, ...safety },
+    )
+  : undefined;
+const logGroup = !adoptExisting
+  ? new aws.cloudwatch.LogGroup(
+      'api-logs',
+      {
+        name: `/aws/lambda/${functionName}`,
+        retentionInDays: 7,
+      },
+      { provider, ...safety },
+    )
+  : undefined;
+const executionPolicy = executionRole
+  ? new aws.iam.RolePolicy(
+      'execution-policy',
+      {
+        role: executionRole.name,
+        policy: pulumi.all([table.arn, logGroup!.arn]).apply(([tableArn, logArn]) =>
+          JSON.stringify({
+            Version: '2012-10-17',
+            Statement: [
+              {
+                Effect: 'Allow',
+                Action: [
+                  'dynamodb:GetItem',
+                  'dynamodb:PutItem',
+                  'dynamodb:DeleteItem',
+                  'dynamodb:Query',
+                ],
+                Resource: tableArn,
+              },
+              {
+                Effect: 'Allow',
+                Action: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+                Resource: `${logArn}:*`,
+              },
+            ],
+          }),
+        ),
+      },
+      { provider, ...safety },
+    )
+  : undefined;
+
 const api = new aws.lambda.Function(
   'api',
   {
     name: functionName,
-    role: roleArn,
+    role: executionRole?.arn ?? externalRoleArn!,
     packageType: 'Zip',
     runtime: 'nodejs24.x',
     handler: 'index.handler',
@@ -183,19 +243,55 @@ const api = new aws.lambda.Function(
   },
   {
     provider,
-    import: functionName,
-    protect: true,
-    retainOnDelete: true,
+    ...adoption(functionName),
+    dependsOn: executionPolicy ? [executionPolicy] : [],
     additionalSecretOutputs: ['environment'],
     ignoreChanges: ['tags', 'tagsAll', 'vpcConfig', 'tracingConfig'],
   },
 );
 
+const devFunctionUrl =
+  stack === 'dev'
+    ? new aws.lambda.FunctionUrl(
+        'dev-url',
+        {
+          functionName: api.name,
+          authorizationType: 'NONE',
+          invokeMode: 'BUFFERED',
+        },
+        { provider, ...adoption(functionName) },
+      )
+    : undefined;
+if (devFunctionUrl) {
+  new aws.lambda.Permission(
+    'dev-url-access',
+    {
+      function: api.name,
+      statementId: 'FunctionURLAllowPublicAccess',
+      action: 'lambda:InvokeFunctionUrl',
+      principal: '*',
+      functionUrlAuthType: 'NONE',
+    },
+    { provider, ...adoption(`${functionName}/FunctionURLAllowPublicAccess`) },
+  );
+  new aws.lambda.Permission(
+    'dev-url-invoke',
+    {
+      function: api.name,
+      statementId: 'FunctionURLAllowInvokeAction',
+      action: 'lambda:InvokeFunction',
+      principal: '*',
+      invokedViaFunctionUrl: true,
+    },
+    { provider, ...adoption(`${functionName}/FunctionURLAllowInvokeAction`) },
+  );
+}
+
 if (stack === 'prod' && googleSecretArn) {
   new aws.iam.RolePolicy(
     'google-oauth-secret-read',
     {
-      role: functionName,
+      role: executionRole?.name ?? externalRoleArn!.split('/').pop()!,
       policy: JSON.stringify({
         Version: '2012-10-17',
         Statement: [
@@ -215,7 +311,7 @@ if (pushEnabled) {
   const rule = new aws.cloudwatch.EventRule(
     'maintenance-push',
     {
-      name: 'autokeep-dev-maintenance-push',
+      name: `${resourcePrefix}-dev-maintenance-push`,
       scheduleExpression: 'rate(15 minutes)',
     },
     { provider },
@@ -241,18 +337,17 @@ if (pushEnabled) {
 }
 
 let dnsZone: aws.route53.Zone | undefined;
-if (stack === 'prod') {
+if (customDomainEnabled) {
   dnsZone = new aws.route53.Zone(
     'dns',
     {
-      name: 'autokeep.negoci.online',
+      name: domainName!,
       comment: 'AutoKeep public DNS zone',
     },
     {
       provider,
-      import: config.require('hostedZoneId'),
-      protect: true,
-      retainOnDelete: true,
+      ...safety,
+      ...(config.get('hostedZoneId') ? { import: config.get('hostedZoneId') } : {}),
     },
   );
 }
@@ -275,14 +370,14 @@ if (hostingEnabled) {
   if (!existsSync(webPath))
     throw new Error('Execute npm run build antes de ativar hostingEnabled.');
 
-  const bucketName = `autokeep-${stack}-web-${accountId}`;
+  const bucketName = pulumi.interpolate`${resourcePrefix}-${stack}-web-${accountId}`;
   const bucket = new aws.s3.BucketV2(
     'web',
     {
       bucket: bucketName,
       forceDestroy: false,
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
   new aws.s3.BucketPublicAccessBlock(
     'web-public-access',
@@ -306,7 +401,7 @@ if (hostingEnabled) {
   const originAccess = new aws.cloudfront.OriginAccessControl(
     'web-origin-access',
     {
-      name: `autokeep-${stack}-web`,
+      name: `${resourcePrefix}-${stack}-web`,
       description: 'Private S3 access for AutoKeep CloudFront distribution',
       originAccessControlOriginType: 's3',
       signingBehavior: 'always',
@@ -334,11 +429,11 @@ if (hostingEnabled) {
   const httpApi = new aws.apigatewayv2.Api(
     'http-api',
     {
-      name: `autokeep-${stack}-http`,
+      name: `${resourcePrefix}-${stack}-http`,
       protocolType: 'HTTP',
       description: 'AutoKeep application API',
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
   const integration = new aws.apigatewayv2.Integration(
     'lambda-integration',
@@ -349,7 +444,7 @@ if (hostingEnabled) {
       payloadFormatVersion: '2.0',
       timeoutMilliseconds: 15000,
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
   const route = new aws.apigatewayv2.Route(
     'all-api-routes',
@@ -358,7 +453,7 @@ if (hostingEnabled) {
       routeKey: '$default',
       target: pulumi.interpolate`integrations/${integration.id}`,
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
   const stage = new aws.apigatewayv2.Stage(
     'default-stage',
@@ -367,7 +462,7 @@ if (hostingEnabled) {
       name: '$default',
       autoDeploy: true,
     },
-    { provider, dependsOn: [route], protect: true, retainOnDelete: true },
+    { provider, dependsOn: [route], ...safety },
   );
   new aws.lambda.Permission(
     'allow-http-api',
@@ -378,13 +473,13 @@ if (hostingEnabled) {
       sourceArn: pulumi.interpolate`arn:aws:execute-api:us-east-1:${accountId}:${httpApi.id}/*/*`,
       statementId: 'AllowAutoKeepHttpApiInvoke',
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
 
   const spaRewrite = new aws.cloudfront.Function(
     'spa-rewrite',
     {
-      name: `autokeep-${stack}-spa-rewrite`,
+      name: `${resourcePrefix}-${stack}-spa-rewrite`,
       runtime: 'cloudfront-js-2.0',
       comment: 'Serve index.html for production client-side routes',
       publish: true,
@@ -394,19 +489,18 @@ if (hostingEnabled) {
   return request;
 }`,
     },
-    { provider, protect: true, retainOnDelete: true },
+    { provider, ...safety },
   );
-  const customDomainEnabled = stack === 'prod' && config.getBoolean('customDomainEnabled') === true;
   let validatedCertificateArn: pulumi.Input<string> | undefined;
   if (customDomainEnabled) {
     if (!dnsZone) throw new Error('O domínio customizado só pode ser habilitado na stack prod.');
     const certificate = new aws.acm.Certificate(
       'web-certificate',
       {
-        domainName: 'autokeep.negoci.online',
+        domainName: domainName!,
         validationMethod: 'DNS',
       },
-      { provider, protect: true, retainOnDelete: true },
+      { provider, ...safety },
     );
     const validationRecord = new aws.route53.Record(
       'web-certificate-validation',
@@ -419,7 +513,7 @@ if (hostingEnabled) {
         ],
         ttl: 60,
       },
-      { provider, protect: true, retainOnDelete: true },
+      { provider, ...safety },
     );
     const validation = new aws.acm.CertificateValidation(
       'web-certificate-validation',
@@ -427,7 +521,7 @@ if (hostingEnabled) {
         certificateArn: certificate.arn,
         validationRecordFqdns: [validationRecord.fqdn],
       },
-      { provider, protect: true, retainOnDelete: true },
+      { provider, ...safety },
     );
     validatedCertificateArn = validation.certificateArn;
   }
@@ -437,7 +531,7 @@ if (hostingEnabled) {
     {
       enabled: true,
       comment: 'AutoKeep frontend and API',
-      ...(customDomainEnabled ? { aliases: ['autokeep.negoci.online'] } : {}),
+      ...(customDomainEnabled ? { aliases: [domainName!] } : {}),
       defaultRootObject: 'index.html',
       priceClass: 'PriceClass_All',
       origins: [
@@ -495,8 +589,7 @@ if (hostingEnabled) {
     {
       provider,
       dependsOn: [...websiteObjects, stage],
-      protect: true,
-      retainOnDelete: true,
+      ...safety,
     },
   );
 
@@ -520,7 +613,7 @@ if (hostingEnabled) {
         }),
       ),
     },
-    { provider, dependsOn: [distribution], protect: true, retainOnDelete: true },
+    { provider, dependsOn: [distribution], ...safety },
   );
 
   if (customDomainEnabled) {
@@ -528,7 +621,7 @@ if (hostingEnabled) {
       'web-domain-alias',
       {
         zoneId: dnsZone!.zoneId,
-        name: 'autokeep.negoci.online',
+        name: domainName!,
         type: 'A',
         aliases: [
           {
@@ -538,13 +631,13 @@ if (hostingEnabled) {
           },
         ],
       },
-      { provider, protect: true, retainOnDelete: true },
+      { provider, ...safety },
     );
     new aws.route53.Record(
       'web-domain-alias-ipv6',
       {
         zoneId: dnsZone!.zoneId,
-        name: 'autokeep.negoci.online',
+        name: domainName!,
         type: 'AAAA',
         aliases: [
           {
@@ -554,7 +647,7 @@ if (hostingEnabled) {
           },
         ],
       },
-      { provider, protect: true, retainOnDelete: true },
+      { provider, ...safety },
     );
   }
 
@@ -572,4 +665,7 @@ export const googleCallbackUrl = googleClientId
   ? appOrigin.apply((origin) => new URL('/api/auth/google/callback', origin).href)
   : null;
 
-export const appUrl = stack === 'dev' ? appOrigin : config.require('appOrigin');
+export const appUrl =
+  stack === 'dev'
+    ? devFunctionUrl!.functionUrl.apply((url) => url.replace(/\/$/, ''))
+    : config.require('appOrigin');

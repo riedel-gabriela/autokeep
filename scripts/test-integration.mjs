@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 const name = `autokeep-test-${process.pid}`;
 const command = (args, options = {}) => spawnSync('docker', args, { stdio: 'inherit', ...options });
 let started = false;
+const lambda = process.argv[2] === 'lambda';
 try {
   const result = command([
     'run',
@@ -25,11 +26,19 @@ try {
     .split(':')
     .pop();
   if (!/^\d+$/.test(port || '')) throw new Error('Porta do banco local indisponível.');
-  for (const origin of ['http://localhost:8080', 'https://codespaces-review-8080.app.github.dev']) {
+  for (const origin of lambda
+    ? ['https://abc123.lambda-url.us-east-1.on.aws']
+    : ['http://localhost:8080', 'https://codespaces-review-8080.app.github.dev']) {
     console.log(`Testando origem: ${origin}`);
     const test = spawnSync(
       process.execPath,
-      ['--import', 'tsx', '--test', 'tests/integration/api.test.ts'],
+      [
+        '--import',
+        'tsx',
+        '--test',
+        ...(lambda ? ['--test-force-exit'] : []),
+        lambda ? 'tests/integration/lambda.test.ts' : 'tests/integration/api.test.ts',
+      ],
       {
         stdio: 'inherit',
         env: {

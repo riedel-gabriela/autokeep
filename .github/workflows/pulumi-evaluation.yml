@@ -1,0 +1,74 @@
+name: Avaliação Pulumi
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    name: Testar infraestrutura e gerar plano dev
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            pulumi-start-aws/package-lock.json
+      - name: Preparar os artefatos
+        run: |
+          npm ci
+          npm run build
+          npm run build:lambda
+          npm ci --prefix pulumi-start-aws
+      - name: Testar Pulumi com AWS simulada
+        run: npm test --prefix pulumi-start-aws
+      - name: Conferir configuração do preview
+        if: vars.AWS_PREVIEW_ROLE_ARN == ''
+        run: |
+          echo 'Os testes com AWS simulada passaram.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Preview real indisponível. O responsável pelo repositório precisa configurar AWS_PREVIEW_ROLE_ARN.' >> "$GITHUB_STEP_SUMMARY"
+          echo '::notice::O preview real ainda não está configurado.'
+      - uses: pulumi/actions@v6
+        if: vars.AWS_PREVIEW_ROLE_ARN != ''
+        with:
+          pulumi-version: '3.277.0'
+      - name: Obter sessão AWS para avaliação
+        if: vars.AWS_PREVIEW_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_PREVIEW_ROLE_ARN }}
+          role-session-name: autokeep-preview-${{ github.run_id }}
+          role-duration-seconds: 900
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Gerar preview real da stack dev
+        if: vars.AWS_PREVIEW_ROLE_ARN != ''
+        working-directory: pulumi-start-aws
+        shell: bash
+        run: |
+          state_dir=$(mktemp -d)
+          PULUMI_CONFIG_PASSPHRASE=$(openssl rand -hex 32)
+          export PULUMI_CONFIG_PASSPHRASE
+          export PULUMI_BACKEND_URL="file://$state_dir"
+          pulumi stack init dev --non-interactive
+          pulumi config set aws:region us-east-1 --stack dev --non-interactive
+          pulumi config set autokeep:resourcePrefix avaliacao --stack dev --non-interactive
+          pulumi preview --stack dev --non-interactive --color never | tee "$RUNNER_TEMP/autokeep-preview.txt"
+          {
+            echo '### Preview dev com backend local vazio'
+            echo '```text'
+            cat "$RUNNER_TEMP/autokeep-preview.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
