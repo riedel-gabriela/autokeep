@@ -48,6 +48,17 @@ npm run down
 
 Veja detalhes de [Docker, Codespaces, testes e SAM](docs/development.md).
 
+## Avaliar Pulumi pelo GitHub
+
+No repositório, abra **Actions → Avaliação Pulumi → Run workflow**, selecione
+`main` e execute. O resultado aparece em **Summary**. O botão requer acesso
+de escrita ao repositório e o workflow precisa estar na branch padrão.
+
+Os testes com AWS simulada rodam sem configuração. Quando o responsável
+[habilita a role de avaliação](docs/continuous-deployment.md#preview-para-avaliação),
+o mesmo workflow também mostra o preview real de uma stack dev vazia. O
+avaliador entra apenas no GitHub e não fornece chaves AWS ou token Pulumi.
+
 ## Pulumi com as credenciais do avaliador
 
 Requisitos adicionais: [Pulumi CLI](https://www.pulumi.com/docs/install/), AWS CLI
