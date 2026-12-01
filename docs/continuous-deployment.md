@@ -44,7 +44,8 @@ automático do Codespace, que recebeu 403, e exige login próprio do CLI.
 O workflow não usa Client Secret Google: produção continua lendo o segredo
 existente no Secrets Manager pela execution role da Lambda.
 
-As credenciais devem operar somente na conta 672791231338 e região us-east-1,
+As credenciais devem operar somente na conta indicada no preset
+`pulumi-start-aws/deployments/prod.yaml`, região us-east-1,
 com acesso às stacks riedel-gabriela-org/autokeep/dev e prod. O workflow
 reutiliza a identidade de deploy; não cria usuário, chave, role ou serviço AWS.
 A revisão completa das políticas dessa identidade continua pendente porque a
@@ -64,7 +65,10 @@ Para repetir, usar Actions → CI e deploy → Run workflow → main.
 
 `scripts/deploy.mjs` permite apenas atualização do código/hash e do metadado calculado lastModified da Lambda
 existente e criação/atualização/remoção dos objetos estáticos gerados no bucket
-de produção. Substituições, novas infraestruturas, configurações da Lambda,
+de produção consultado na saída `staticBucketName` da stack. O guard não fixa
+um account ID ou nome de bucket no código. Preview e up usam explicitamente
+`--config-file deployments/dev.yaml` ou `deployments/prod.yaml`; os arquivos
+padrão de instalação independente não são usados para as stacks publicadas. Substituições, novas infraestruturas, configurações da Lambda,
 permissões, DNS, tabelas e alterações de provider bloqueiam a publicação.
 
 O plano validado é o mesmo usado pelo `pulumi up --plan`. Planos ficam em
@@ -83,7 +87,7 @@ Após gerar e testar os artefatos conforme o README, a partir da raiz:
 
 ```sh
 node scripts/deploy.mjs dev
-node scripts/cloud-smoke.mjs dev "$(pulumi -C pulumi-start-aws stack output appUrl --stack dev)"
+node scripts/cloud-smoke.mjs dev "$(pulumi -C pulumi-start-aws stack output appUrl --stack riedel-gabriela-org/autokeep/dev)"
 node scripts/deploy.mjs prod
 node scripts/cloud-smoke.mjs prod https://autokeep.negoci.online
 ```

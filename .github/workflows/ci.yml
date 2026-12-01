@@ -23,8 +23,10 @@ jobs:
       - run: npm run test:integration
       - run: npm run build
       - run: npm run build:lambda
+      - run: npm run test:lambda
       - run: npm ci --prefix pulumi-start-aws
       - run: npm run check --prefix pulumi-start-aws
+      - run: npm test --prefix pulumi-start-aws
       - name: Guardar o pacote validado para promoção
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
@@ -74,13 +76,21 @@ jobs:
       - uses: pulumi/actions@v6
         with:
           pulumi-version: '3.277.0'
+      - name: Ler a conta esperada do ambiente publicado
+        id: deployment-config
+        env:
+          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+        run: |
+          ACCOUNT_ID=$(pulumi -C pulumi-start-aws config get accountId --stack riedel-gabriela-org/autokeep/prod --config-file deployments/prod.yaml)
+          [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || exit 1
+          echo "account-id=$ACCOUNT_ID" >> "$GITHUB_OUTPUT"
       - uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: us-east-1
-          allowed-account-ids: '672791231338'
+          allowed-account-ids: ${{ steps.deployment-config.outputs.account-id }}
           mask-aws-account-id: true
       - name: Publicar e testar dev
         env:

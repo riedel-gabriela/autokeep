@@ -12,3 +12,5 @@ Pulumi.*.yaml
 tmp/
 coverage/
 .aws-sam/
+
+pulumi-start-aws/bin/

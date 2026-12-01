@@ -1,13 +1,54 @@
 # Arquitetura do AutoKeep
 
-```text
-Docker/Codespaces: React/Vite + Express → DynamoDB Local
+## Diagrama de blocos — produção
 
-AWS dev: navegador → Function URL da Lambda (frontend e API) → autokeep-dev
-
-AWS prod: navegador → Route 53 → CloudFront → S3 privado
-                                         └→ API Gateway HTTP → Lambda → autokeep-prod
+```mermaid
+flowchart LR
+    U[Proprietário] --> B[Navegador: React e TypeScript]
+    B -. Resolução DNS .-> DNS[Route 53: domínio delegado]
+    B -->|HTTPS| CDN[CloudFront]
+    CDN -->|Frontend estático via OAC| S3[S3 privado]
+    CDN -->|Rotas /api/* sem cache| GW[API Gateway HTTP]
+    GW --> L[Lambda: adaptador HTTP e API Express]
+    L --> D[(DynamoDB: tabela prod)]
+    L --> SEC[Secrets Manager: segredo OAuth]
+    B <-->|Autenticação OAuth| G[Google]
+    L -->|Troca de código e validação| G
+    L --> LOG[CloudWatch Logs]
+    IAM[IAM: execution role] -. Autoriza acesso .-> L
+    P[Pulumi: IaC] -. Provisiona ou adota .-> L
+    P -. Gerencia .-> CDN
+    P -. Gerencia .-> D
 ```
+
+CloudFront entrega o frontend sob demanda e encaminha a API à Lambda.
+O navegador não acessa DynamoDB nem o segredo OAuth diretamente. DNS resolve
+nomes; não encaminha o tráfego HTTP. ACM fornece o certificado HTTPS do domínio
+no CloudFront. Os demais recursos de hospedagem e DNS também são geridos pelo Pulumi.
+
+## Diagrama de blocos — desenvolvimento
+
+```mermaid
+flowchart LR
+    subgraph Local[Docker ou Codespaces]
+        B[Navegador] --> APP[Vite e API Express: porta 8080]
+        APP --> DB[(DynamoDB Local)]
+    end
+    subgraph Cloud[AWS dev]
+        C[Navegador] --> URL[Lambda Function URL HTTPS]
+        URL --> L[Lambda: frontend e API Express]
+        L --> D[(DynamoDB: tabela dev)]
+        ROLE[IAM: execution role] -. Autoriza .-> L
+    end
+```
+
+No modo independente, Pulumi cria tabela, Lambda, URL, permissões, execution
+role e grupo de logs na conta autenticada. A role acessa somente a tabela e
+o grupo de logs do ambiente. O modo de adoção preserva os recursos e a role
+externa dos ambientes publicados. Os presets de adoção são separados da
+configuração padrão; veja [instalação em outra conta](../pulumi-start-aws/README.md).
+
+## Ambientes e componentes
 
 `src/server/app.ts` implementa a API; `lambda/index.ts` adapta os eventos AWS.
 O servidor local adiciona Vite. A hospedagem AWS é gerenciada pelo Pulumi,
@@ -48,3 +89,6 @@ pelos testes simulados.
 
 E-mail cloud, GPS, Bluetooth automático e offline não estão implementados.
 Não há dependência de RDS, Cognito, SES ou SNS na execução atual.
+
+O [fluxograma de decisões](flows.md) detalha autenticação, leituras, trocas e
+notificações. A integração contínua está em [CI/CD](continuous-deployment.md).

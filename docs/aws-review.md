@@ -42,8 +42,8 @@ POST /api/auth/dev-login e informa apenas Google como provedor habilitado.
 Para conferir se a revisão publicada continua alinhada à infraestrutura:
 
     cd pulumi-start-aws
-    pulumi preview --stack dev --expect-no-changes
-    pulumi preview --stack prod --expect-no-changes
+    pulumi preview --stack riedel-gabriela-org/autokeep/dev --config-file deployments/dev.yaml --expect-no-changes
+    pulumi preview --stack riedel-gabriela-org/autokeep/prod --config-file deployments/prod.yaml --expect-no-changes
 
 O ajuste de origem S3 com OAC evita a diferença recorrente de origins no
 CloudFront. O provider ainda emite avisos de depreciação dos tipos BucketV2 e

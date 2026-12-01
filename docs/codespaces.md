@@ -55,13 +55,16 @@ pulumi whoami
 pulumi stack ls
 ```
 
-A conta prevista é `672791231338`, região `us-east-1`. Use os comandos de
-build, preview e publicação do [guia Pulumi](../pulumi-start-aws/README.md).
+Para operar os ambientes publicados do grupo, use os presets de adoção e as
+stacks completas indicadas no [guia Pulumi](../pulumi-start-aws/README.md).
+Para avaliar em outra conta, siga a instalação independente desse guia: não
+reutilize os presets do grupo nem edite ARNs para tentar criar recursos. A região
+suportada é `us-east-1`.
 `npm run dev` não executa Pulumi nem usa DynamoDB cloud.
 
 A stack dev possui autenticação simplificada; não armazene dados pessoais
 reais nesse ambiente. Produção mantém Google OAuth e tabela separada.
-Não crie zona DNS de desenvolvimento: use `pulumi stack output appUrl --stack dev` para obter a Function URL.
+Não crie zona DNS de desenvolvimento: consulte a saída `appUrl` da stack dev selecionada para obter a Function URL.
 
 O consumo do Codespaces tem franquia/faturamento próprio no GitHub, separado
 dos créditos AWS. Recursos AWS adicionais exigem revisão de custo antes da criação.

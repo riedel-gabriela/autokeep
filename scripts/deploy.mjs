@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // CD publishes application artifacts only. Infrastructure changes need manual review.
-export function validateDeploymentPreview(preview, stack) {
+export function validateDeploymentPreview(preview, stack, staticBucketName) {
   if (!['dev', 'prod'].includes(stack)) throw new Error('Use dev ou prod.');
   if (!Array.isArray(preview.steps) || preview.steps.length === 0)
     throw new Error('Preview sem operações reconhecidas; publicação bloqueada.');
@@ -17,7 +17,10 @@ export function validateDeploymentPreview(preview, stack) {
     if (type === 'pulumi:pulumi:Stack' && step.op === 'update') continue;
     if (type === 'aws:lambda/function:Function' && name === 'api' && step.op === 'update') {
       const changes = Object.keys(step.detailedDiff || {}).map((key) => key.split(/[.[]/)[0]);
-      if (changes.length > 0 && changes.every((key) => ['code', 'sourceCodeHash', 'lastModified'].includes(key)))
+      if (
+        changes.length > 0 &&
+        changes.every((key) => ['code', 'sourceCodeHash', 'lastModified'].includes(key))
+      )
         continue;
     }
     if (
@@ -25,7 +28,9 @@ export function validateDeploymentPreview(preview, stack) {
       type === 'aws:s3/bucketObjectv2:BucketObjectv2' &&
       /^web-[a-f0-9]{12}$/.test(name) &&
       ['create', 'update', 'delete'].includes(step.op) &&
-      (step.newState || step.oldState)?.inputs?.bucket === 'autokeep-prod-web-672791231338'
+      typeof staticBucketName === 'string' &&
+      staticBucketName.length > 0 &&
+      (step.newState || step.oldState)?.inputs?.bucket === staticBucketName
     )
       continue;
     throw new Error(`Alteração de infraestrutura exige revisão manual: ${step.op} ${type} ${name}`);
@@ -37,15 +42,42 @@ export function deploy(stack) {
   const directory = mkdtempSync(join(tmpdir(), 'autokeep-deploy-'));
   const plan = join(directory, 'plan.json');
   const target = `riedel-gabriela-org/autokeep/${stack}`;
+  // Published stacks deliberately use adoption presets, separate from new-account defaults.
+  const configFile = ['--config-file', `deployments/${stack}.yaml`];
   try {
+    let staticBucketName;
+    if (stack === 'prod') {
+      const output = spawnSync(
+        'pulumi',
+        ['stack', 'output', 'staticBucketName', '--stack', target, '--json'],
+        {
+          cwd: 'pulumi-start-aws',
+          encoding: 'utf8',
+        },
+      );
+      if (output.error || output.status !== 0)
+        throw new Error('Falha ao consultar o bucket da stack; publicação bloqueada.');
+      staticBucketName = JSON.parse(output.stdout);
+      if (typeof staticBucketName !== 'string' || !staticBucketName)
+        throw new Error('Bucket de produção ausente; faça o provisionamento manual antes do CD.');
+    }
     const preview = spawnSync(
       'pulumi',
-      ['preview', '--stack', target, '--save-plan', plan, '--json', '--non-interactive'],
+      [
+        'preview',
+        '--stack',
+        target,
+        ...configFile,
+        '--save-plan',
+        plan,
+        '--json',
+        '--non-interactive',
+      ],
       { cwd: 'pulumi-start-aws', encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
     );
     if (preview.stderr) process.stderr.write(preview.stderr);
     if (preview.error || preview.status !== 0) throw new Error('Falha no preview Pulumi.');
-    validateDeploymentPreview(JSON.parse(preview.stdout), stack);
+    validateDeploymentPreview(JSON.parse(preview.stdout), stack, staticBucketName);
     // Apply the exact plan that passed the guard, never an unreviewed second preview.
     const update = spawnSync(
       'pulumi',
@@ -53,6 +85,7 @@ export function deploy(stack) {
         'up',
         '--stack',
         target,
+        ...configFile,
         '--plan',
         plan,
         '--yes',
