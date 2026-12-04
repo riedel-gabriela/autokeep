@@ -94,8 +94,10 @@ jobs:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
         run: |
           node scripts/deploy.mjs dev
-          APP_URL=$(pulumi -C pulumi-start-aws stack output appUrl --stack "$PULUMI_STACK_PREFIX/dev")
-          node scripts/cloud-smoke.mjs dev "$APP_URL"
+          OUTPUTS=$(pulumi -C pulumi-start-aws stack output --stack "$PULUMI_STACK_PREFIX/dev" --json)
+          APP_URL=$(jq -er '.appUrl' <<< "$OUTPUTS")
+          AUTH_MODE=$(jq -r 'if .googleCallbackUrl then "google" else "development" end' <<< "$OUTPUTS")
+          node scripts/cloud-smoke.mjs dev "$APP_URL" "$AUTH_MODE"
       - name: Promover o mesmo pacote e testar produção
         env:
           PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}

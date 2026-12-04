@@ -79,6 +79,37 @@ Um preview bem-sucedido não comprova permissão para criar/apagar recursos.
 O código não exige uma política Administrator/PowerUser. Créditos não impõem
 teto técnico de consumo.
 
+## Dev espelhada em produção
+
+Ative o mesmo hosting e login Google de produção na stack `dev`. Use um domínio
+ou subdomínio próprio de dev, um cliente Google OAuth de dev e o ARN de um
+segredo de dev no Secrets Manager da conta autenticada, em `us-east-1`.
+Selecione a `dev` no backend que já a gerencia antes de configurar:
+
+```sh
+pulumi config set aws:region us-east-1 --stack dev
+pulumi config set autokeep:appOrigin https://dev.example.com --stack dev
+pulumi config set autokeep:googleClientId SEU_CLIENT_ID_DEV --stack dev
+pulumi config set autokeep:googleClientSecretArn ARN_DO_SEGREDO_DEV --stack dev
+pulumi config set autokeep:domainName dev.example.com --stack dev
+pulumi config set autokeep:customDomainEnabled true --stack dev
+pulumi config set autokeep:hostingEnabled true --stack dev
+pulumi preview --stack dev --diff
+```
+
+O plano usa a tabela e a Lambda da `dev` e adiciona S3 privado, CloudFront,
+API Gateway, acesso ao segredo OAuth e, com o domínio configurado, Route 53
+e ACM. Registre `https://dev.example.com/api/auth/google/callback` no cliente
+Google de dev. Se criar uma zona para o subdomínio, delegue-a no DNS pai para
+que o ACM valide o certificado.
+
+Na migração da dev com Function URL, revise a retirada da URL, das permissões
+associadas e do agendamento de push, caso esteja ativo. A URL antiga deixa de ser
+o endereço da aplicação. Se a URL ou as permissões antigas estiverem protegidas
+ou tiverem `retainOnDelete` por adoção, coordene a retirada desses três recursos
+com o responsável pela stack antes do `pulumi up` e confira a remoção na AWS.
+Revise o preview para confirmar que a tabela e a Lambda serão preservadas.
+
 ## Produção na conta do operador
 
 Prod exige cliente Google OAuth próprio e segredo existente no Secrets Manager

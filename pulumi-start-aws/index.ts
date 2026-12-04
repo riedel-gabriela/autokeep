@@ -18,15 +18,16 @@ const tableName = config.get('tableName') ?? `${resourcePrefix}-${stack}`;
 const functionName = config.get('functionName') ?? `${resourcePrefix}-api-${stack}`;
 const externalRoleArn = config.get('roleArn');
 const hostingEnabled = config.getBoolean('hostingEnabled') === true;
-const customDomainEnabled = stack === 'prod' && config.getBoolean('customDomainEnabled') === true;
+const customDomainEnabled = hostingEnabled && config.getBoolean('customDomainEnabled') === true;
 const domainName = customDomainEnabled ? config.require('domainName') : undefined;
 const googleClientId = config.get('googleClientId');
 const googleSecretArn = config.get('googleClientSecretArn');
-const pushEnabled = stack === 'dev' && config.getBoolean('pushEnabled') === true;
+const pushEnabled = !hostingEnabled && stack === 'dev' && config.getBoolean('pushEnabled') === true;
 const pushPublicKey = pushEnabled ? config.require('pushPublicKey') : '';
 const pushPrivateKey = pushEnabled ? config.requireSecret('pushPrivateKey') : pulumi.output('');
 const pushSubject = pushEnabled ? config.require('pushSubject') : '';
-const configuredDevOrigin = stack === 'dev' ? config.get('appOrigin') : undefined;
+const configuredDevOrigin =
+  !hostingEnabled && stack === 'dev' ? config.get('appOrigin') : undefined;
 if (
   configuredDevOrigin &&
   (new URL(configuredDevOrigin).origin !== configuredDevOrigin ||
@@ -38,7 +39,7 @@ if (pushEnabled && !adoptExisting && !configuredDevOrigin)
     'Antes de habilitar push, configure appOrigin com a saída appUrl do primeiro up dev.',
   );
 const safety = {
-  protect: config.getBoolean('protectResources') ?? (adoptExisting || stack === 'prod'),
+  protect: config.getBoolean('protectResources') ?? (adoptExisting || hostingEnabled),
   retainOnDelete: adoptExisting,
 };
 const adoption = (id: string): pulumi.CustomResourceOptions => ({
@@ -117,24 +118,21 @@ const table = new aws.dynamodb.Table(
 );
 
 const lambdaCodePath = resolve(process.cwd(), '../dist/autokeep-lambda.zip');
-if (stack === 'dev' && hostingEnabled) {
-  throw new Error('Dev usa Function URL; hostingEnabled deve ficar false.');
+if (stack === 'prod' && !hostingEnabled) {
+  throw new Error('Produção exige hostingEnabled.');
 }
 // For adopted dev, preserve its current origin without a Lambda/URL dependency cycle.
 // Fresh dev resolves its AWS-issued origin from requestContext on the first invocation.
-const appOrigin =
-  stack === 'prod'
-    ? pulumi.output(config.require('appOrigin'))
-    : adoptExisting
-      ? aws.lambda
-          .getFunctionUrlOutput({ functionName }, { provider })
-          .functionUrl.apply((url) => url.replace(/\/$/, ''))
-      : pulumi.output(configuredDevOrigin ?? '');
-if (stack === 'prod') {
-  if (!hostingEnabled || !googleClientId || !googleSecretArn)
-    throw new Error(
-      'Produção exige hostingEnabled, appOrigin, googleClientId e googleClientSecretArn; use dev para validar sem OAuth.',
-    );
+const appOrigin = hostingEnabled
+  ? pulumi.output(config.require('appOrigin'))
+  : adoptExisting
+    ? aws.lambda
+        .getFunctionUrlOutput({ functionName }, { provider })
+        .functionUrl.apply((url) => url.replace(/\/$/, ''))
+    : pulumi.output(configuredDevOrigin ?? '');
+if (hostingEnabled) {
+  if (!googleClientId || !googleSecretArn)
+    throw new Error('Hosting exige appOrigin, googleClientId e googleClientSecretArn.');
   accountId.apply((id) => {
     if (!googleSecretArn.startsWith(`arn:aws:secretsmanager:us-east-1:${id}:secret:`))
       throw new Error(
@@ -148,13 +146,13 @@ if (stack === 'prod') {
     throw new Error('appOrigin deve ser uma origem HTTPS sem caminho ou barra final.');
 }
 const environment = pulumi.all([appOrigin, pushPrivateKey]).apply(([origin, privateKey]) => ({
-  NODE_ENV: stack === 'prod' ? 'production' : 'development',
+  NODE_ENV: hostingEnabled ? 'production' : 'development',
   DYNAMODB_TABLE: tableName,
   APP_ORIGIN: origin,
-  AUTH_MODE: stack === 'prod' ? 'google' : 'development',
-  DEV_LOGIN_ENABLED: stack === 'dev' ? 'true' : 'false',
-  GOOGLE_CLIENT_ID: stack === 'prod' ? googleClientId! : '',
-  GOOGLE_CLIENT_SECRET_ARN: stack === 'prod' ? googleSecretArn! : '',
+  AUTH_MODE: hostingEnabled ? 'google' : 'development',
+  DEV_LOGIN_ENABLED: hostingEnabled ? 'false' : 'true',
+  GOOGLE_CLIENT_ID: hostingEnabled ? googleClientId! : '',
+  GOOGLE_CLIENT_SECRET_ARN: hostingEnabled ? googleSecretArn! : '',
   PUSH_PUBLIC_KEY: pushPublicKey,
   PUSH_PRIVATE_KEY: privateKey,
   PUSH_SUBJECT: pushSubject,
@@ -250,18 +248,17 @@ const api = new aws.lambda.Function(
   },
 );
 
-const devFunctionUrl =
-  stack === 'dev'
-    ? new aws.lambda.FunctionUrl(
-        'dev-url',
-        {
-          functionName: api.name,
-          authorizationType: 'NONE',
-          invokeMode: 'BUFFERED',
-        },
-        { provider, ...adoption(functionName) },
-      )
-    : undefined;
+const devFunctionUrl = !hostingEnabled
+  ? new aws.lambda.FunctionUrl(
+      'dev-url',
+      {
+        functionName: api.name,
+        authorizationType: 'NONE',
+        invokeMode: 'BUFFERED',
+      },
+      { provider, ...adoption(functionName) },
+    )
+  : undefined;
 if (devFunctionUrl) {
   new aws.lambda.Permission(
     'dev-url-access',
@@ -287,7 +284,7 @@ if (devFunctionUrl) {
   );
 }
 
-if (stack === 'prod' && googleSecretArn) {
+if (hostingEnabled && googleSecretArn) {
   new aws.iam.RolePolicy(
     'google-oauth-secret-read',
     {
@@ -493,7 +490,7 @@ if (hostingEnabled) {
   );
   let validatedCertificateArn: pulumi.Input<string> | undefined;
   if (customDomainEnabled) {
-    if (!dnsZone) throw new Error('O domínio customizado só pode ser habilitado na stack prod.');
+    if (!dnsZone) throw new Error('O domínio customizado exige uma zona DNS.');
     const certificate = new aws.acm.Certificate(
       'web-certificate',
       {
@@ -661,11 +658,9 @@ export const staticBucketName = hostingBucketName ?? null;
 export const apiGatewayUrl = hostingApiUrl ?? null;
 export const cloudFrontUrl = hostingCloudFrontUrl ?? null;
 export const cloudFrontDistributionId = hostingDistributionId ?? null;
-export const googleCallbackUrl = googleClientId
+export const googleCallbackUrl = hostingEnabled
   ? appOrigin.apply((origin) => new URL('/api/auth/google/callback', origin).href)
   : null;
 
 export const appUrl =
-  stack === 'dev'
-    ? devFunctionUrl!.functionUrl.apply((url) => url.replace(/\/$/, ''))
-    : config.require('appOrigin');
+  devFunctionUrl?.functionUrl.apply((url) => url.replace(/\/$/, '')) ?? config.require('appOrigin');

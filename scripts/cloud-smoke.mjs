@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const [stack, address] = process.argv.slice(2);
+const [stack, address, mode = stack === 'prod' ? 'google' : 'development'] = process.argv.slice(2);
 assert.ok(['dev', 'prod'].includes(stack), 'Use dev ou prod.');
+assert.ok(mode === 'google' || (stack === 'dev' && mode === 'development'), 'Modo inválido.');
+const googleEnabled = mode === 'google';
 const url = new URL(address);
 const origin = url.origin;
 assert.ok(
@@ -10,7 +12,7 @@ assert.ok(
     !url.username &&
     !url.password &&
     url.protocol === 'https:' &&
-    (stack === 'prod' || /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin)),
+    (googleEnabled || /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin)),
   'URL fora do ambiente esperado.',
 );
 const expectedAssets = [
@@ -45,14 +47,14 @@ assert.deepEqual(await health.json(), { status: 'ok' });
 const providers = await request('/api/auth/providers');
 assert.equal(providers.status, 200);
 assert.deepEqual(await providers.json(), {
-  google: stack === 'prod',
-  development: stack === 'dev',
+  google: googleEnabled,
+  development: !googleEnabled,
   password: false,
 });
 const headers = { origin, 'content-type': 'application/json' };
 const login = await request('/api/auth/dev-login', { method: 'POST', headers, body: '{}' });
-if (stack === 'prod') {
-  assert.equal(login.status, 404, 'Produção deve bloquear o login dev.');
+if (googleEnabled) {
+  assert.equal(login.status, 404, 'Hosting com Google deve bloquear o login dev.');
   assert.equal((await request('/api/session')).status, 401);
 } else {
   assert.equal(login.status, 200);

@@ -25,6 +25,14 @@ test('CD permits code updates and static asset rotation in the existing stack', 
     'autokeep-prod-web-111122223333',
   );
 });
+test('CD permits static asset rotation in the existing hosted dev bucket', () => {
+  const change = step(object, 'web-012345abcdef', 'create');
+  change.urn = change.urn.replace('urn:pulumi:prod', 'urn:pulumi:dev');
+  const devBucket = 'autokeep-dev-web-111122223333';
+  change.newState.inputs.bucket = devBucket;
+  validateDeploymentPreview({ steps: [change] }, 'dev', devBucket);
+  assert.throws(() => validateDeploymentPreview({ steps: [change] }, 'dev'));
+});
 test('CD blocks additional services, replacement, permissions and Lambda configuration changes', () => {
   for (const change of [
     step('aws:s3/bucketV2:BucketV2', 'web', 'create'),
