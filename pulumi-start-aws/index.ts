@@ -13,9 +13,17 @@ if (!/^[a-z][a-z0-9-]{1,29}$/.test(resourcePrefix))
     'resourcePrefix deve ter de 2 a 30 caracteres: letras minúsculas, números e hífen.',
   );
 const adoptExisting = config.getBoolean('adoptExisting') === true;
+const migrateLegacyDev = config.getBoolean('migrateLegacyDev') === true;
+if (migrateLegacyDev && (stack !== 'dev' || adoptExisting))
+  throw new Error('migrateLegacyDev exige a stack dev com recursos gerenciados pelo Pulumi.');
+const legacyAlias = (name: string): pulumi.CustomResourceOptions =>
+  migrateLegacyDev ? { aliases: [{ name }] } : {};
 const expectedAccountId = config.get('accountId');
 const tableName = config.get('tableName') ?? `${resourcePrefix}-${stack}`;
-const functionName = config.get('functionName') ?? `${resourcePrefix}-api-${stack}`;
+const expectedFunctionName = migrateLegacyDev
+  ? `${resourcePrefix}-${stack}-api`
+  : `${resourcePrefix}-api-${stack}`;
+const functionName = config.get('functionName') ?? expectedFunctionName;
 const externalRoleArn = config.get('roleArn');
 const hostingEnabled = config.getBoolean('hostingEnabled') === true;
 const customDomainEnabled = hostingEnabled && config.getBoolean('customDomainEnabled') === true;
@@ -47,7 +55,7 @@ const adoption = (id: string): pulumi.CustomResourceOptions => ({
   ...(adoptExisting ? { import: id } : {}),
 });
 if (aws.config.region !== 'us-east-1') throw new Error('Configure aws:region como us-east-1.');
-if (tableName !== `${resourcePrefix}-${stack}` || functionName !== `${resourcePrefix}-api-${stack}`)
+if (tableName !== `${resourcePrefix}-${stack}` || functionName !== expectedFunctionName)
   throw new Error('Os recursos devem corresponder à stack selecionada.');
 if (adoptExisting && (!expectedAccountId || !externalRoleArn))
   throw new Error('A adoção exige accountId e roleArn da conta que possui os recursos existentes.');
@@ -56,7 +64,7 @@ if (!adoptExisting && externalRoleArn)
 if (externalRoleArn && !externalRoleArn.startsWith(`arn:aws:iam::${expectedAccountId}:role/`))
   throw new Error('roleArn deve pertencer à conta configurada para adoção.');
 
-const provider = new aws.Provider('account', {
+const provider = new aws.Provider(migrateLegacyDev ? 'aws' : 'account', {
   region: 'us-east-1',
   ...(expectedAccountId ? { allowedAccountIds: [expectedAccountId] } : {}),
 });
@@ -113,6 +121,7 @@ const table = new aws.dynamodb.Table(
   {
     provider,
     ...adoption(tableName),
+    ...legacyAlias('data'),
     ignoreChanges: ['tags', 'tagsAll'],
   },
 );
@@ -165,7 +174,7 @@ const executionRole = !adoptExisting
   ? new aws.iam.Role(
       'execution-role',
       {
-        name: functionName,
+        name: migrateLegacyDev ? `${functionName}-role` : functionName,
         assumeRolePolicy: JSON.stringify({
           Version: '2012-10-17',
           Statement: [
@@ -177,7 +186,7 @@ const executionRole = !adoptExisting
           ],
         }),
       },
-      { provider, ...safety },
+      { provider, ...safety, ...legacyAlias('api-role') },
     )
   : undefined;
 const logGroup = !adoptExisting
@@ -218,7 +227,7 @@ const executionPolicy = executionRole
           }),
         ),
       },
-      { provider, ...safety },
+      { provider, ...safety, ...legacyAlias('api-policy') },
     )
   : undefined;
 
@@ -242,6 +251,7 @@ const api = new aws.lambda.Function(
   {
     provider,
     ...adoption(functionName),
+    ...legacyAlias('api-function'),
     dependsOn: executionPolicy ? [executionPolicy] : [],
     additionalSecretOutputs: ['environment'],
     ignoreChanges: ['tags', 'tagsAll', 'vpcConfig', 'tracingConfig'],
@@ -437,20 +447,20 @@ if (hostingEnabled) {
     {
       apiId: httpApi.id,
       integrationType: 'AWS_PROXY',
-      integrationUri: api.arn,
+      integrationUri: migrateLegacyDev ? api.invokeArn : api.arn,
       payloadFormatVersion: '2.0',
       timeoutMilliseconds: 15000,
     },
-    { provider, ...safety },
+    { provider, ...safety, ...legacyAlias('api-integration') },
   );
   const route = new aws.apigatewayv2.Route(
     'all-api-routes',
     {
       apiId: httpApi.id,
-      routeKey: '$default',
+      routeKey: migrateLegacyDev ? 'ANY /api/{proxy+}' : '$default',
       target: pulumi.interpolate`integrations/${integration.id}`,
     },
-    { provider, ...safety },
+    { provider, ...safety, ...legacyAlias('api-proxy') },
   );
   const stage = new aws.apigatewayv2.Stage(
     'default-stage',
@@ -459,7 +469,7 @@ if (hostingEnabled) {
       name: '$default',
       autoDeploy: true,
     },
-    { provider, dependsOn: [route], ...safety },
+    { provider, dependsOn: [route], ...safety, ...legacyAlias('api-stage') },
   );
   new aws.lambda.Permission(
     'allow-http-api',

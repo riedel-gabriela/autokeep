@@ -110,6 +110,12 @@ ou tiverem `retainOnDelete` por adoção, coordene a retirada desses três recur
 com o responsável pela stack antes do `pulumi up` e confira a remoção na AWS.
 Revise o preview para confirmar que a tabela e a Lambda serão preservadas.
 
+Para a implantação legada de dev que registra a tabela como `data` e a Lambda
+como `api-function`, configure `autokeep:migrateLegacyDev=true` e o `accountId`
+da conta que já gerencia esses recursos. Os aliases preservam as identidades no
+estado e o nome físico da Lambda continua no formato `autokeep-dev-api`.
+Mantenha essa configuração após a migração para preservar os nomes físicos.
+
 ## Produção na conta do operador
 
 Prod exige cliente Google OAuth próprio e segredo existente no Secrets Manager
