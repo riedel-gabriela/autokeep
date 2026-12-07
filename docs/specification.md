@@ -29,7 +29,7 @@ os dados. Produção autentica pelo Google OAuth; dev disponibiliza uma conta de
 | ----- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | RNF01 | Responsividade                  | Layout adaptável implementado; registrar evidências em celular e desktop.                                                                                                                                                       |
 | RNF02 | Baixa latência                  | Serverless/CDN implementados; metas numéricas não foram fornecidas. Medir consultas e escritas em cenários definidos, incluindo cold start.                                                                                     |
-| RNF03 | Custo mínimo                    | Dev sem CDN, bucket, API Gateway ou DNS; DynamoDB provisionado em 5 RCU/5 WCU; logs novos com retenção de 7 dias. Franquia/créditos dependem da conta e consumo.                                                                |
+| RNF03 | Ambientes e custo               | Dev e prod usam S3, CloudFront e API Gateway com recursos isolados. Dev usa o domínio padrão do CloudFront. DynamoDB em 5 RCU/5 WCU e novos logs com retenção de 7 dias.                                                        |
 | RNF04 | Isolamento e proteção de acesso | Sessão HttpOnly, origem de escrita validada, autorização por dono e segredo OAuth no servidor. Testes de API cobrem isolamento e bloqueio do login dev em prod.                                                                 |
 | RNF05 | Reprodutibilidade               | Lockfiles, Compose e Pulumi; instalação independente cria a role em vez de exigir ARN de outra conta. Testes de infraestrutura usam contas simuladas; previews reais e seus limites estão em [validação Pulumi](validation.md). |
 
@@ -242,15 +242,18 @@ flowchart LR
         APP --> DB[(DynamoDB Local)]
     end
     subgraph Cloud[AWS dev]
-        C[Navegador] --> URL[Lambda Function URL HTTPS]
-        URL --> L[Lambda: frontend e API Express]
+        C[Navegador] -->|HTTPS| CDN[CloudFront]
+        CDN -->|Frontend| S3[(S3 privado)]
+        CDN -->|Rotas /api/*| GW[API Gateway HTTP]
+        GW --> L[Lambda: API Express]
         L --> D[(DynamoDB: tabela dev)]
         ROLE[IAM: execution role] -. Autoriza .-> L
     end
 ```
 
-No modo independente, Pulumi cria tabela, Lambda, URL, permissões, execution
-role e grupo de logs na conta autenticada. A role acessa somente a tabela e
+No modo independente, Pulumi cria hospedagem, API, tabela, execution role e
+grupo de logs na conta autenticada. O dev usa o domínio padrão do CloudFront
+e permite login de teste. A role acessa somente a tabela e
 o grupo de logs do ambiente. O modo de adoção preserva os recursos e a role
 externa dos ambientes publicados. A configuração de adoção pertence ao backend
 do operador e não é versionada; veja [instalação em outra conta](../pulumi-start-aws/README.md).

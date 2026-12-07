@@ -112,7 +112,7 @@ DynamoDB do SAM. O volume local preserva os dados.
   veículo, manutenção, isolamento, auditoria, avisos e push simulado. Executa
   com origem localhost e com encaminhamento do Codespaces.
 - `npm run build && npm run build:lambda && npm run test:lambda`: pacote Lambda
-  gerado, incluindo primeira inicialização com origem HTTPS, UI, login e cadastro.
+  gerado, incluindo evento do API Gateway, origem HTTPS do CloudFront, login e cadastro.
 - `npm ci --prefix pulumi-start-aws && npm test --prefix pulumi-start-aws`:
   construção da infraestrutura com contas simuladas, sem chamadas AWS.
 

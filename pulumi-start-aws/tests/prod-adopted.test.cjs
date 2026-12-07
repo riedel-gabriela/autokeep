@@ -8,7 +8,6 @@ test('adopted production retains the existing resource identities and external r
       'autokeep:adoptExisting': 'true',
       'autokeep:accountId': '444455556666',
       'autokeep:roleArn': 'arn:aws:iam::444455556666:role/autokeep-api-prod',
-      'autokeep:hostingEnabled': 'true',
       'autokeep:customDomainEnabled': 'true',
       'autokeep:domainName': 'existing.example.com',
       'autokeep:appOrigin': 'https://existing.example.com',

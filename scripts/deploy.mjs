@@ -25,7 +25,6 @@ export function validateDeploymentPreview(preview, stack, staticBucketName) {
         continue;
     }
     if (
-      stack === 'prod' &&
       type === 'aws:s3/bucketObjectv2:BucketObjectv2' &&
       /^web-[a-f0-9]{12}$/.test(name) &&
       ['create', 'update', 'delete'].includes(step.op) &&
@@ -44,22 +43,21 @@ export function deploy(stack) {
   const plan = join(directory, 'plan.json');
   try {
     const target = refreshDeploymentConfig(stack);
-    let staticBucketName;
-    if (stack === 'prod') {
-      const output = spawnSync(
-        'pulumi',
-        ['stack', 'output', 'staticBucketName', '--stack', target, '--json'],
-        {
-          cwd: 'pulumi-start-aws',
-          encoding: 'utf8',
-        },
+    const output = spawnSync(
+      'pulumi',
+      ['stack', 'output', 'staticBucketName', '--stack', target, '--json'],
+      {
+        cwd: 'pulumi-start-aws',
+        encoding: 'utf8',
+      },
+    );
+    if (output.error || output.status !== 0)
+      throw new Error('Falha ao consultar o bucket da stack; publicação bloqueada.');
+    const staticBucketName = JSON.parse(output.stdout);
+    if (typeof staticBucketName !== 'string' || !staticBucketName)
+      throw new Error(
+        `Bucket da stack ${stack} ausente; faça o provisionamento manual antes do CD.`,
       );
-      if (output.error || output.status !== 0)
-        throw new Error('Falha ao consultar o bucket da stack; publicação bloqueada.');
-      staticBucketName = JSON.parse(output.stdout);
-      if (typeof staticBucketName !== 'string' || !staticBucketName)
-        throw new Error('Bucket de produção ausente; faça o provisionamento manual antes do CD.');
-    }
     const preview = spawnSync(
       'pulumi',
       ['preview', '--stack', target, '--save-plan', plan, '--json', '--non-interactive'],

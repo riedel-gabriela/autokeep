@@ -17,26 +17,14 @@ const expectedAccountId = config.get('accountId');
 const tableName = config.get('tableName') ?? `${resourcePrefix}-${stack}`;
 const functionName = config.get('functionName') ?? `${resourcePrefix}-api-${stack}`;
 const externalRoleArn = config.get('roleArn');
-const hostingEnabled = config.getBoolean('hostingEnabled') === true;
 const customDomainEnabled = stack === 'prod' && config.getBoolean('customDomainEnabled') === true;
 const domainName = customDomainEnabled ? config.require('domainName') : undefined;
-const googleClientId = config.get('googleClientId');
-const googleSecretArn = config.get('googleClientSecretArn');
+const googleClientId = stack === 'prod' ? config.require('googleClientId') : undefined;
+const googleSecretArn = stack === 'prod' ? config.require('googleClientSecretArn') : undefined;
 const pushEnabled = stack === 'dev' && config.getBoolean('pushEnabled') === true;
 const pushPublicKey = pushEnabled ? config.require('pushPublicKey') : '';
 const pushPrivateKey = pushEnabled ? config.requireSecret('pushPrivateKey') : pulumi.output('');
 const pushSubject = pushEnabled ? config.require('pushSubject') : '';
-const configuredDevOrigin = stack === 'dev' ? config.get('appOrigin') : undefined;
-if (
-  configuredDevOrigin &&
-  (new URL(configuredDevOrigin).origin !== configuredDevOrigin ||
-    !configuredDevOrigin.startsWith('https://'))
-)
-  throw new Error('appOrigin de dev deve ser uma origem HTTPS sem caminho ou barra final.');
-if (pushEnabled && !adoptExisting && !configuredDevOrigin)
-  throw new Error(
-    'Antes de habilitar push, configure appOrigin com a saída appUrl do primeiro up dev.',
-  );
 const safety = {
   protect: config.getBoolean('protectResources') ?? (adoptExisting || stack === 'prod'),
   retainOnDelete: adoptExisting,
@@ -89,6 +77,27 @@ function mimeType(file: string): string {
   );
 }
 
+const productionOrigin = stack === 'prod' ? config.require('appOrigin') : undefined;
+if (stack === 'prod' && (!productionOrigin || !googleClientId || !googleSecretArn))
+  throw new Error('Produção exige appOrigin, googleClientId e googleClientSecretArn.');
+if (productionOrigin) {
+  if (
+    new URL(productionOrigin).origin !== productionOrigin ||
+    !productionOrigin.startsWith('https://')
+  )
+    throw new Error('appOrigin deve ser uma origem HTTPS sem caminho ou barra final.');
+  if (customDomainEnabled && productionOrigin !== `https://${domainName}`)
+    throw new Error('appOrigin deve corresponder ao domainName configurado.');
+}
+if (googleSecretArn) {
+  accountId.apply((id) => {
+    if (!googleSecretArn.startsWith(`arn:aws:secretsmanager:us-east-1:${id}:secret:`))
+      throw new Error(
+        'googleClientSecretArn deve pertencer à conta AWS autenticada e à região us-east-1.',
+      );
+  });
+}
+
 // Default: create resources in the authenticated account. Adoption must be explicit.
 const table = new aws.dynamodb.Table(
   'database',
@@ -116,52 +125,294 @@ const table = new aws.dynamodb.Table(
   },
 );
 
+let dnsZone: aws.route53.Zone | undefined;
+if (customDomainEnabled) {
+  dnsZone = new aws.route53.Zone(
+    'dns',
+    {
+      name: domainName!,
+      comment: 'AutoKeep public DNS zone',
+    },
+    {
+      provider,
+      ...safety,
+      ...(config.get('hostedZoneId') ? { import: config.get('hostedZoneId') } : {}),
+    },
+  );
+}
+
+const webPath = resolve(process.cwd(), '../dist/web');
+if (!existsSync(webPath)) throw new Error('Execute npm run build antes do Pulumi.');
+
+const bucketName = pulumi.interpolate`${resourcePrefix}-${stack}-web-${accountId}`;
+const bucket = new aws.s3.BucketV2(
+  'web',
+  {
+    bucket: bucketName,
+    forceDestroy: false,
+  },
+  { provider, ...safety },
+);
+new aws.s3.BucketPublicAccessBlock(
+  'web-public-access',
+  {
+    bucket: bucket.id,
+    blockPublicAcls: true,
+    blockPublicPolicy: true,
+    ignorePublicAcls: true,
+    restrictPublicBuckets: true,
+  },
+  { provider },
+);
+new aws.s3.BucketServerSideEncryptionConfigurationV2(
+  'web-encryption',
+  {
+    bucket: bucket.id,
+    rules: [{ applyServerSideEncryptionByDefault: { sseAlgorithm: 'AES256' } }],
+  },
+  { provider },
+);
+const originAccess = new aws.cloudfront.OriginAccessControl(
+  'web-origin-access',
+  {
+    name: `${resourcePrefix}-${stack}-web`,
+    description: 'Private S3 access for AutoKeep CloudFront distribution',
+    originAccessControlOriginType: 's3',
+    signingBehavior: 'always',
+    signingProtocol: 'sigv4',
+  },
+  { provider },
+);
+
+const websiteFiles = staticFiles(webPath);
+const websiteObjects = websiteFiles.map((file) => {
+  const key = relative(webPath, file).split(sep).join('/');
+  return new aws.s3.BucketObjectv2(
+    `web-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`,
+    {
+      bucket: bucket.id,
+      key,
+      source: new pulumi.asset.FileAsset(file),
+      contentType: mimeType(file),
+      cacheControl: key === 'index.html' ? 'no-cache' : 'public, max-age=3600',
+    },
+    { provider },
+  );
+});
+
+const httpApi = new aws.apigatewayv2.Api(
+  'http-api',
+  {
+    name: `${resourcePrefix}-${stack}-http`,
+    protocolType: 'HTTP',
+    description: 'AutoKeep application API',
+  },
+  { provider, ...safety },
+);
+const spaRewrite = new aws.cloudfront.Function(
+  'spa-rewrite',
+  {
+    name: `${resourcePrefix}-${stack}-spa-rewrite`,
+    runtime: 'cloudfront-js-2.0',
+    comment:
+      stack === 'prod'
+        ? 'Serve index.html for production client-side routes'
+        : 'Serve index.html for development client-side routes',
+    publish: true,
+    code: `function handler(event) {
+  var request = event.request;
+  if (!request.uri.includes('.')) request.uri = '/index.html';
+  return request;
+}`,
+  },
+  { provider, ...safety },
+);
+let validatedCertificateArn: pulumi.Input<string> | undefined;
+if (customDomainEnabled) {
+  if (!dnsZone) throw new Error('O domínio customizado só pode ser habilitado na stack prod.');
+  const certificate = new aws.acm.Certificate(
+    'web-certificate',
+    {
+      domainName: domainName!,
+      validationMethod: 'DNS',
+    },
+    { provider, ...safety },
+  );
+  const validationRecord = new aws.route53.Record(
+    'web-certificate-validation',
+    {
+      zoneId: dnsZone.zoneId,
+      name: certificate.domainValidationOptions.apply((options) => options[0].resourceRecordName),
+      type: certificate.domainValidationOptions.apply((options) => options[0].resourceRecordType),
+      records: [
+        certificate.domainValidationOptions.apply((options) => options[0].resourceRecordValue),
+      ],
+      ttl: 60,
+    },
+    { provider, ...safety },
+  );
+  const validation = new aws.acm.CertificateValidation(
+    'web-certificate-validation',
+    {
+      certificateArn: certificate.arn,
+      validationRecordFqdns: [validationRecord.fqdn],
+    },
+    { provider, ...safety },
+  );
+  validatedCertificateArn = validation.certificateArn;
+}
+
+// Dev Lambda uses the CDN URL as its allowed origin. Depend on the API itself
+// here so the API stage/integration can depend on Lambda without a cycle.
+const distribution = new aws.cloudfront.Distribution(
+  'web-cdn',
+  {
+    enabled: true,
+    comment: 'AutoKeep frontend and API',
+    ...(customDomainEnabled ? { aliases: [domainName!] } : {}),
+    defaultRootObject: 'index.html',
+    priceClass: 'PriceClass_All',
+    origins: [
+      {
+        domainName: pulumi.interpolate`${httpApi.id}.execute-api.us-east-1.amazonaws.com`,
+        originId: 'http-api',
+        customOriginConfig: {
+          httpPort: 80,
+          httpsPort: 443,
+          originProtocolPolicy: 'https-only',
+          originSslProtocols: ['TLSv1.2'],
+        },
+      },
+      {
+        domainName: bucket.bucketRegionalDomainName,
+        originId: 'private-s3',
+        originAccessControlId: originAccess.id,
+      },
+    ],
+    defaultCacheBehavior: {
+      targetOriginId: 'private-s3',
+      viewerProtocolPolicy: 'redirect-to-https',
+      allowedMethods: ['GET', 'HEAD', 'OPTIONS'],
+      cachedMethods: ['GET', 'HEAD'],
+      cachePolicyId: '658327ea-f89d-4fab-a63d-7e88639e58f6',
+      compress: true,
+      functionAssociations: [
+        {
+          eventType: 'viewer-request',
+          functionArn: spaRewrite.arn,
+        },
+      ],
+    },
+    orderedCacheBehaviors: [
+      {
+        pathPattern: '/api/*',
+        targetOriginId: 'http-api',
+        viewerProtocolPolicy: 'redirect-to-https',
+        allowedMethods: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'],
+        cachedMethods: ['GET', 'HEAD'],
+        cachePolicyId: '4135ea2d-6df8-44a3-9df3-4b5a84be39ad',
+        originRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+        compress: true,
+      },
+    ],
+    restrictions: { geoRestriction: { restrictionType: 'none' } },
+    viewerCertificate: customDomainEnabled
+      ? {
+          acmCertificateArn: validatedCertificateArn!,
+          sslSupportMethod: 'sni-only',
+          minimumProtocolVersion: 'TLSv1.2_2021',
+        }
+      : { cloudfrontDefaultCertificate: true },
+  },
+  {
+    provider,
+    dependsOn: websiteObjects,
+    ...safety,
+  },
+);
+
+new aws.s3.BucketPolicy(
+  'web-policy',
+  {
+    bucket: bucket.id,
+    policy: pulumi.all([bucket.arn, distribution.arn]).apply(([bucketArn, distributionArn]) =>
+      JSON.stringify({
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Sid: 'AllowCloudFrontReadOnly',
+            Effect: 'Allow',
+            Principal: { Service: 'cloudfront.amazonaws.com' },
+            Action: 's3:GetObject',
+            Resource: `${bucketArn}/*`,
+            Condition: { StringEquals: { 'AWS:SourceArn': distributionArn } },
+          },
+        ],
+      }),
+    ),
+  },
+  { provider, dependsOn: [distribution], ...safety },
+);
+
+if (customDomainEnabled) {
+  new aws.route53.Record(
+    'web-domain-alias',
+    {
+      zoneId: dnsZone!.zoneId,
+      name: domainName!,
+      type: 'A',
+      aliases: [
+        {
+          name: distribution.domainName,
+          zoneId: distribution.hostedZoneId,
+          evaluateTargetHealth: false,
+        },
+      ],
+    },
+    { provider, ...safety },
+  );
+  new aws.route53.Record(
+    'web-domain-alias-ipv6',
+    {
+      zoneId: dnsZone!.zoneId,
+      name: domainName!,
+      type: 'AAAA',
+      aliases: [
+        {
+          name: distribution.domainName,
+          zoneId: distribution.hostedZoneId,
+          evaluateTargetHealth: false,
+        },
+      ],
+    },
+    { provider, ...safety },
+  );
+}
+
+export const staticBucketName = bucket.bucket;
+export const cloudFrontUrl = pulumi.interpolate`https://${distribution.domainName}`;
+export const cloudFrontDistributionId = distribution.id;
+export const appUrl = productionOrigin ? pulumi.output(productionOrigin) : cloudFrontUrl;
+export const googleCallbackUrl = productionOrigin
+  ? new URL('/api/auth/google/callback', productionOrigin).href
+  : null;
+
 const lambdaCodePath = resolve(process.cwd(), '../dist/autokeep-lambda.zip');
-if (stack === 'dev' && hostingEnabled) {
-  throw new Error('Dev usa Function URL; hostingEnabled deve ficar false.');
+if (!existsSync(lambdaCodePath)) {
+  throw new Error('Execute npm run build e npm run build:lambda antes do Pulumi.');
 }
-// For adopted dev, preserve its current origin without a Lambda/URL dependency cycle.
-// Fresh dev resolves its AWS-issued origin from requestContext on the first invocation.
-const appOrigin =
-  stack === 'prod'
-    ? pulumi.output(config.require('appOrigin'))
-    : adoptExisting
-      ? aws.lambda
-          .getFunctionUrlOutput({ functionName }, { provider })
-          .functionUrl.apply((url) => url.replace(/\/$/, ''))
-      : pulumi.output(configuredDevOrigin ?? '');
-if (stack === 'prod') {
-  if (!hostingEnabled || !googleClientId || !googleSecretArn)
-    throw new Error(
-      'Produção exige hostingEnabled, appOrigin, googleClientId e googleClientSecretArn; use dev para validar sem OAuth.',
-    );
-  accountId.apply((id) => {
-    if (!googleSecretArn.startsWith(`arn:aws:secretsmanager:us-east-1:${id}:secret:`))
-      throw new Error(
-        'googleClientSecretArn deve pertencer à conta AWS autenticada e à região us-east-1.',
-      );
-  });
-  if (customDomainEnabled && config.require('appOrigin') !== `https://${domainName}`)
-    throw new Error('appOrigin deve corresponder ao domainName configurado.');
-  const origin = config.require('appOrigin');
-  if (new URL(origin).origin !== origin || !origin.startsWith('https://'))
-    throw new Error('appOrigin deve ser uma origem HTTPS sem caminho ou barra final.');
-}
-const environment = pulumi.all([appOrigin, pushPrivateKey]).apply(([origin, privateKey]) => ({
+const environment = pulumi.all([appUrl, pushPrivateKey]).apply(([origin, privateKey]) => ({
   NODE_ENV: stack === 'prod' ? 'production' : 'development',
   DYNAMODB_TABLE: tableName,
   APP_ORIGIN: origin,
   AUTH_MODE: stack === 'prod' ? 'google' : 'development',
   DEV_LOGIN_ENABLED: stack === 'dev' ? 'true' : 'false',
-  GOOGLE_CLIENT_ID: stack === 'prod' ? googleClientId! : '',
-  GOOGLE_CLIENT_SECRET_ARN: stack === 'prod' ? googleSecretArn! : '',
+  GOOGLE_CLIENT_ID: googleClientId ?? '',
+  GOOGLE_CLIENT_SECRET_ARN: googleSecretArn ?? '',
   PUSH_PUBLIC_KEY: pushPublicKey,
   PUSH_PRIVATE_KEY: privateKey,
   PUSH_SUBJECT: pushSubject,
 }));
-if (!existsSync(lambdaCodePath)) {
-  throw new Error('Execute npm run build e npm run build:lambda antes do Pulumi.');
-}
 
 const executionRole = !adoptExisting
   ? new aws.iam.Role(
@@ -250,19 +501,62 @@ const api = new aws.lambda.Function(
   },
 );
 
-const devFunctionUrl =
-  stack === 'dev'
-    ? new aws.lambda.FunctionUrl(
-        'dev-url',
-        {
-          functionName: api.name,
-          authorizationType: 'NONE',
-          invokeMode: 'BUFFERED',
-        },
-        { provider, ...adoption(functionName) },
-      )
-    : undefined;
-if (devFunctionUrl) {
+const integration = new aws.apigatewayv2.Integration(
+  'lambda-integration',
+  {
+    apiId: httpApi.id,
+    integrationType: 'AWS_PROXY',
+    integrationUri: api.arn,
+    payloadFormatVersion: '2.0',
+    timeoutMilliseconds: 15000,
+  },
+  { provider, ...safety },
+);
+const route = new aws.apigatewayv2.Route(
+  'all-api-routes',
+  {
+    apiId: httpApi.id,
+    routeKey: '$default',
+    target: pulumi.interpolate`integrations/${integration.id}`,
+  },
+  { provider, ...safety },
+);
+const allowHttpApi = new aws.lambda.Permission(
+  'allow-http-api',
+  {
+    action: 'lambda:InvokeFunction',
+    function: api.name,
+    principal: 'apigateway.amazonaws.com',
+    sourceArn: pulumi.interpolate`arn:aws:execute-api:us-east-1:${accountId}:${httpApi.id}/*/*`,
+    statementId: 'AllowAutoKeepHttpApiInvoke',
+  },
+  { provider, ...safety },
+);
+
+const stage = new aws.apigatewayv2.Stage(
+  'default-stage',
+  {
+    apiId: httpApi.id,
+    name: '$default',
+    autoDeploy: true,
+  },
+  { provider, dependsOn: [route, allowHttpApi], ...safety },
+);
+export const apiGatewayUrl = pulumi
+  .all([httpApi.apiEndpoint, stage.id])
+  .apply(([endpoint]) => endpoint);
+
+// Keep protected legacy URLs in adopted dev state during the hosting migration.
+if (stack === 'dev' && adoptExisting) {
+  new aws.lambda.FunctionUrl(
+    'dev-url',
+    {
+      functionName: api.name,
+      authorizationType: 'NONE',
+      invokeMode: 'BUFFERED',
+    },
+    { provider, ...adoption(functionName) },
+  );
   new aws.lambda.Permission(
     'dev-url-access',
     {
@@ -336,22 +630,6 @@ if (pushEnabled) {
   );
 }
 
-let dnsZone: aws.route53.Zone | undefined;
-if (customDomainEnabled) {
-  dnsZone = new aws.route53.Zone(
-    'dns',
-    {
-      name: domainName!,
-      comment: 'AutoKeep public DNS zone',
-    },
-    {
-      provider,
-      ...safety,
-      ...(config.get('hostedZoneId') ? { import: config.get('hostedZoneId') } : {}),
-    },
-  );
-}
-
 export const databaseName = table.name;
 export const databaseArn = table.arn;
 export const apiName = api.name;
@@ -359,313 +637,3 @@ export const apiArn = api.arn;
 export const region = 'us-east-1';
 export const dnsZoneId = dnsZone?.zoneId ?? null;
 export const dnsNameServers = dnsZone?.nameServers ?? null;
-
-let hostingBucketName: pulumi.Output<string> | undefined;
-let hostingApiUrl: pulumi.Output<string> | undefined;
-let hostingCloudFrontUrl: pulumi.Output<string> | undefined;
-let hostingDistributionId: pulumi.Output<string> | undefined;
-
-if (hostingEnabled) {
-  const webPath = resolve(process.cwd(), '../dist/web');
-  if (!existsSync(webPath))
-    throw new Error('Execute npm run build antes de ativar hostingEnabled.');
-
-  const bucketName = pulumi.interpolate`${resourcePrefix}-${stack}-web-${accountId}`;
-  const bucket = new aws.s3.BucketV2(
-    'web',
-    {
-      bucket: bucketName,
-      forceDestroy: false,
-    },
-    { provider, ...safety },
-  );
-  new aws.s3.BucketPublicAccessBlock(
-    'web-public-access',
-    {
-      bucket: bucket.id,
-      blockPublicAcls: true,
-      blockPublicPolicy: true,
-      ignorePublicAcls: true,
-      restrictPublicBuckets: true,
-    },
-    { provider },
-  );
-  new aws.s3.BucketServerSideEncryptionConfigurationV2(
-    'web-encryption',
-    {
-      bucket: bucket.id,
-      rules: [{ applyServerSideEncryptionByDefault: { sseAlgorithm: 'AES256' } }],
-    },
-    { provider },
-  );
-  const originAccess = new aws.cloudfront.OriginAccessControl(
-    'web-origin-access',
-    {
-      name: `${resourcePrefix}-${stack}-web`,
-      description: 'Private S3 access for AutoKeep CloudFront distribution',
-      originAccessControlOriginType: 's3',
-      signingBehavior: 'always',
-      signingProtocol: 'sigv4',
-    },
-    { provider },
-  );
-
-  const websiteFiles = staticFiles(webPath);
-  const websiteObjects = websiteFiles.map((file) => {
-    const key = relative(webPath, file).split(sep).join('/');
-    return new aws.s3.BucketObjectv2(
-      `web-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`,
-      {
-        bucket: bucket.id,
-        key,
-        source: new pulumi.asset.FileAsset(file),
-        contentType: mimeType(file),
-        cacheControl: key === 'index.html' ? 'no-cache' : 'public, max-age=3600',
-      },
-      { provider },
-    );
-  });
-
-  const httpApi = new aws.apigatewayv2.Api(
-    'http-api',
-    {
-      name: `${resourcePrefix}-${stack}-http`,
-      protocolType: 'HTTP',
-      description: 'AutoKeep application API',
-    },
-    { provider, ...safety },
-  );
-  const integration = new aws.apigatewayv2.Integration(
-    'lambda-integration',
-    {
-      apiId: httpApi.id,
-      integrationType: 'AWS_PROXY',
-      integrationUri: api.arn,
-      payloadFormatVersion: '2.0',
-      timeoutMilliseconds: 15000,
-    },
-    { provider, ...safety },
-  );
-  const route = new aws.apigatewayv2.Route(
-    'all-api-routes',
-    {
-      apiId: httpApi.id,
-      routeKey: '$default',
-      target: pulumi.interpolate`integrations/${integration.id}`,
-    },
-    { provider, ...safety },
-  );
-  const stage = new aws.apigatewayv2.Stage(
-    'default-stage',
-    {
-      apiId: httpApi.id,
-      name: '$default',
-      autoDeploy: true,
-    },
-    { provider, dependsOn: [route], ...safety },
-  );
-  new aws.lambda.Permission(
-    'allow-http-api',
-    {
-      action: 'lambda:InvokeFunction',
-      function: api.name,
-      principal: 'apigateway.amazonaws.com',
-      sourceArn: pulumi.interpolate`arn:aws:execute-api:us-east-1:${accountId}:${httpApi.id}/*/*`,
-      statementId: 'AllowAutoKeepHttpApiInvoke',
-    },
-    { provider, ...safety },
-  );
-
-  const spaRewrite = new aws.cloudfront.Function(
-    'spa-rewrite',
-    {
-      name: `${resourcePrefix}-${stack}-spa-rewrite`,
-      runtime: 'cloudfront-js-2.0',
-      comment: 'Serve index.html for production client-side routes',
-      publish: true,
-      code: `function handler(event) {
-  var request = event.request;
-  if (!request.uri.includes('.')) request.uri = '/index.html';
-  return request;
-}`,
-    },
-    { provider, ...safety },
-  );
-  let validatedCertificateArn: pulumi.Input<string> | undefined;
-  if (customDomainEnabled) {
-    if (!dnsZone) throw new Error('O domínio customizado só pode ser habilitado na stack prod.');
-    const certificate = new aws.acm.Certificate(
-      'web-certificate',
-      {
-        domainName: domainName!,
-        validationMethod: 'DNS',
-      },
-      { provider, ...safety },
-    );
-    const validationRecord = new aws.route53.Record(
-      'web-certificate-validation',
-      {
-        zoneId: dnsZone.zoneId,
-        name: certificate.domainValidationOptions.apply((options) => options[0].resourceRecordName),
-        type: certificate.domainValidationOptions.apply((options) => options[0].resourceRecordType),
-        records: [
-          certificate.domainValidationOptions.apply((options) => options[0].resourceRecordValue),
-        ],
-        ttl: 60,
-      },
-      { provider, ...safety },
-    );
-    const validation = new aws.acm.CertificateValidation(
-      'web-certificate-validation',
-      {
-        certificateArn: certificate.arn,
-        validationRecordFqdns: [validationRecord.fqdn],
-      },
-      { provider, ...safety },
-    );
-    validatedCertificateArn = validation.certificateArn;
-  }
-
-  const distribution = new aws.cloudfront.Distribution(
-    'web-cdn',
-    {
-      enabled: true,
-      comment: 'AutoKeep frontend and API',
-      ...(customDomainEnabled ? { aliases: [domainName!] } : {}),
-      defaultRootObject: 'index.html',
-      priceClass: 'PriceClass_All',
-      origins: [
-        {
-          domainName: pulumi.interpolate`${httpApi.id}.execute-api.us-east-1.amazonaws.com`,
-          originId: 'http-api',
-          customOriginConfig: {
-            httpPort: 80,
-            httpsPort: 443,
-            originProtocolPolicy: 'https-only',
-            originSslProtocols: ['TLSv1.2'],
-          },
-        },
-        {
-          domainName: bucket.bucketRegionalDomainName,
-          originId: 'private-s3',
-          originAccessControlId: originAccess.id,
-        },
-      ],
-      defaultCacheBehavior: {
-        targetOriginId: 'private-s3',
-        viewerProtocolPolicy: 'redirect-to-https',
-        allowedMethods: ['GET', 'HEAD', 'OPTIONS'],
-        cachedMethods: ['GET', 'HEAD'],
-        cachePolicyId: '658327ea-f89d-4fab-a63d-7e88639e58f6',
-        compress: true,
-        functionAssociations: [
-          {
-            eventType: 'viewer-request',
-            functionArn: spaRewrite.arn,
-          },
-        ],
-      },
-      orderedCacheBehaviors: [
-        {
-          pathPattern: '/api/*',
-          targetOriginId: 'http-api',
-          viewerProtocolPolicy: 'redirect-to-https',
-          allowedMethods: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'],
-          cachedMethods: ['GET', 'HEAD'],
-          cachePolicyId: '4135ea2d-6df8-44a3-9df3-4b5a84be39ad',
-          originRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
-          compress: true,
-        },
-      ],
-      restrictions: { geoRestriction: { restrictionType: 'none' } },
-      viewerCertificate: customDomainEnabled
-        ? {
-            acmCertificateArn: validatedCertificateArn!,
-            sslSupportMethod: 'sni-only',
-            minimumProtocolVersion: 'TLSv1.2_2021',
-          }
-        : { cloudfrontDefaultCertificate: true },
-    },
-    {
-      provider,
-      dependsOn: [...websiteObjects, stage],
-      ...safety,
-    },
-  );
-
-  new aws.s3.BucketPolicy(
-    'web-policy',
-    {
-      bucket: bucket.id,
-      policy: pulumi.all([bucket.arn, distribution.arn]).apply(([bucketArn, distributionArn]) =>
-        JSON.stringify({
-          Version: '2012-10-17',
-          Statement: [
-            {
-              Sid: 'AllowCloudFrontReadOnly',
-              Effect: 'Allow',
-              Principal: { Service: 'cloudfront.amazonaws.com' },
-              Action: 's3:GetObject',
-              Resource: `${bucketArn}/*`,
-              Condition: { StringEquals: { 'AWS:SourceArn': distributionArn } },
-            },
-          ],
-        }),
-      ),
-    },
-    { provider, dependsOn: [distribution], ...safety },
-  );
-
-  if (customDomainEnabled) {
-    new aws.route53.Record(
-      'web-domain-alias',
-      {
-        zoneId: dnsZone!.zoneId,
-        name: domainName!,
-        type: 'A',
-        aliases: [
-          {
-            name: distribution.domainName,
-            zoneId: distribution.hostedZoneId,
-            evaluateTargetHealth: false,
-          },
-        ],
-      },
-      { provider, ...safety },
-    );
-    new aws.route53.Record(
-      'web-domain-alias-ipv6',
-      {
-        zoneId: dnsZone!.zoneId,
-        name: domainName!,
-        type: 'AAAA',
-        aliases: [
-          {
-            name: distribution.domainName,
-            zoneId: distribution.hostedZoneId,
-            evaluateTargetHealth: false,
-          },
-        ],
-      },
-      { provider, ...safety },
-    );
-  }
-
-  hostingBucketName = bucket.bucket;
-  hostingApiUrl = httpApi.apiEndpoint;
-  hostingCloudFrontUrl = pulumi.interpolate`https://${distribution.domainName}`;
-  hostingDistributionId = distribution.id;
-}
-
-export const staticBucketName = hostingBucketName ?? null;
-export const apiGatewayUrl = hostingApiUrl ?? null;
-export const cloudFrontUrl = hostingCloudFrontUrl ?? null;
-export const cloudFrontDistributionId = hostingDistributionId ?? null;
-export const googleCallbackUrl = googleClientId
-  ? appOrigin.apply((origin) => new URL('/api/auth/google/callback', origin).href)
-  : null;
-
-export const appUrl =
-  stack === 'dev'
-    ? devFunctionUrl!.functionUrl.apply((url) => url.replace(/\/$/, ''))
-    : config.require('appOrigin');

@@ -55,7 +55,7 @@ export function Login({ onLogin }: { onLogin: (session: Session) => void }) {
   }
 
   return (
-    <main className="login login-google-only">
+    <main className="login login-account">
       <section className="login-form-panel">
         <ThemeToggle />
         <div className="mobile-brand">

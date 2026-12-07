@@ -27,7 +27,7 @@ try {
     .pop();
   if (!/^\d+$/.test(port || '')) throw new Error('Porta do banco local indisponível.');
   for (const origin of lambda
-    ? ['https://abc123.lambda-url.us-east-1.on.aws']
+    ? ['https://autokeep-test.cloudfront.net']
     : ['http://localhost:8080', 'https://codespaces-review-8080.app.github.dev']) {
     console.log(`Testando origem: ${origin}`);
     const test = spawnSync(

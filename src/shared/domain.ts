@@ -1,15 +1,15 @@
 export type OilType = 'MINERAL' | 'SEMI_SYNTHETIC' | 'SYNTHETIC';
-export type TrackingMode = 'MANUAL' | 'OBD2';
+type TrackingMode = 'MANUAL' | 'OBD2';
 // Legacy storage uses ADMIN for the sole owner of a personal garage.
-export type Role = 'ADMIN';
-export type OrganizationKind = 'PERSONAL';
+type Role = 'ADMIN';
+type OrganizationKind = 'PERSONAL';
 export type Reading = {
   id: string;
   odometer: number;
   measuredAt: string;
   source: 'MANUAL' | 'OBD2';
 };
-export type MaintenanceStatus = {
+type MaintenanceStatus = {
   level: 'OK' | 'WARNING' | 'DUE';
   trigger: 'DISTANCE' | 'TIME' | null;
   distanceRemainingKm: number;
@@ -76,7 +76,7 @@ export const OIL_LABELS: Record<OilType, string> = {
   SEMI_SYNTHETIC: 'Semissintético',
   SYNTHETIC: 'Sintético',
 };
-export const DAY = 86_400_000;
+export const MILLISECONDS_PER_DAY = 86_400_000;
 
 // A média é ponderada pelos dias entre as três últimas leituras reais.
 export function dailyAverage(readings: Reading[]): number {
@@ -86,7 +86,7 @@ export function dailyAverage(readings: Reading[]): number {
   if (sorted.length < 2) return 0;
   const first = sorted[0],
     last = sorted[sorted.length - 1];
-  const days = (Date.parse(last.measuredAt) - Date.parse(first.measuredAt)) / DAY;
+  const days = (Date.parse(last.measuredAt) - Date.parse(first.measuredAt)) / MILLISECONDS_PER_DAY;
   return days >= 1 ? Math.max(0, (last.odometer - first.odometer) / days) : 0;
 }
 
@@ -95,16 +95,19 @@ export function enrichVehicle(
   now = new Date(),
 ): Vehicle {
   const avgDailyKm = dailyAverage(base.historicalEntries);
-  const elapsedDays = Math.max(0, (now.getTime() - Date.parse(base.lastUpdateDate)) / DAY);
+  const elapsedDays = Math.max(
+    0,
+    (now.getTime() - Date.parse(base.lastUpdateDate)) / MILLISECONDS_PER_DAY,
+  );
   const predictedOdometer = base.currentOdometer + avgDailyKm * elapsedDays;
   const distanceRemainingKm = OIL_LIMITS[base.oilType] - (predictedOdometer - base.lastOilChangeKm);
-  const timeDue = Date.parse(base.lastOilChangeDate) + 365 * DAY;
-  const daysRemaining = Math.ceil((timeDue - now.getTime()) / DAY);
+  const timeDue = Date.parse(base.lastOilChangeDate) + 365 * MILLISECONDS_PER_DAY;
+  const daysRemaining = Math.ceil((timeDue - now.getTime()) / MILLISECONDS_PER_DAY);
   const distanceDue =
     distanceRemainingKm <= 0 && avgDailyKm === 0
       ? now.getTime()
       : avgDailyKm > 0
-        ? now.getTime() + (distanceRemainingKm / avgDailyKm) * DAY
+        ? now.getTime() + (distanceRemainingKm / avgDailyKm) * MILLISECONDS_PER_DAY
         : Infinity;
   const trigger =
     distanceRemainingKm <= 0 || daysRemaining <= 0

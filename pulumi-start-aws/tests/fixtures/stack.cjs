@@ -10,8 +10,6 @@ exports.preview = async (config, accountId, stack) => {
       call(args) {
         calls.push(args);
         if (args.token === 'aws:index/getCallerIdentity:getCallerIdentity') return { accountId };
-        if (args.token === 'aws:lambda/getFunctionUrl:getFunctionUrl')
-          return { functionUrl: 'https://abc123.lambda-url.us-east-1.on.aws/' };
         throw new Error(`Unexpected AWS lookup: ${args.token}`);
       },
       newResource(args) {

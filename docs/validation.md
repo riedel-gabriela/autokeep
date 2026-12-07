@@ -19,7 +19,39 @@ de implantação deixaram de ser versionadas. Credenciais fictícias de DynamoDB
 Local e contas simuladas nos testes são deliberadas e não concedem acesso cloud.
 A CI passa a executar a mesma varredura com valores redigidos.
 
-### Resultados executados nesta revisão
+### Paridade de hospedagem entre dev e prod
+
+Em 7 de dezembro de 2026, o preview com os artefatos da revisão rodou no
+Codespace, com a configuração das stacks publicadas.
+
+- Dev planejou 31 criações, incluindo S3 privado, arquivos do frontend,
+  CloudFront e API Gateway HTTP. Também planejou atualizar a Lambda existente.
+  O plano preserva a tabela e a Function URL legada, sem exclusões ou substituições.
+- Prod planejou atualizar o pacote da Lambda e o índice web, subir dois arquivos
+  estáticos e remover duas versões antigas. A arquitetura permanece a mesma.
+
+Em uma cópia limpa, com backend local, prefixo `avaliacao` e STS simulado,
+as instalações e os builds do README passaram. O comando interativo
+`pulumi up --stack dev` mostrou 38 criações planejadas e chegou à confirmação.
+A resposta **no** encerrou a simulação, deixando a stack sem recursos AWS.
+A CLI com STS simulado também confirmou a topologia compartilhada entre as
+duas stacks. Passaram os cinco testes de infraestrutura, os 25 testes da
+aplicação e as integrações com DynamoDB Local.
+
+O up autorizado foi aplicado à stack dev existente pelo Codespace. Terminou
+em 3m43s, com 31 criações, 1 atualização e 6 recursos preservados. O preview
+seguinte passou com `--expect-no-changes` e mostrou 38 recursos sem alterações.
+A AWS confirmou as duas distribuições com status Deployed, origem S3 privada e
+`/api/*` no API Gateway HTTP com integração Lambda proxy 2.0. Pela URL de dev,
+passaram o frontend, a saúde da API, login, cadastro, consulta, atualização de
+quilometragem, histórico, arquivamento do veículo de teste e logout.
+O provider emitiu dois avisos de depreciação dos tipos S3 V2 existentes.
+
+Os previews com 10 criações registrados abaixo são da arquitetura anterior,
+quando dev usava Lambda Function URL. O plano atual inclui S3, CloudFront e API
+Gateway também em dev. Veja o [guia Pulumi](../pulumi-start-aws/README.md).
+
+### Resultados executados antes da paridade de hospedagem
 
 | Verificação                                                                                         | Resultado                                                                                                                                                           |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
