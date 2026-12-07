@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sendNotification, setVapidDetails } from 'web-push';
 import { z } from 'zod';
-import type { Vehicle } from '../shared/domain.js';
+import { MILLISECONDS_PER_DAY, type Vehicle } from '../shared/domain.js';
 import { claimDelivery, get, isConditionalFailure, put, query, removeOwned } from './dynamo.js';
 
 const publicKey = process.env.PUSH_PUBLIC_KEY;
@@ -11,7 +11,6 @@ export const pushPublicKey = publicKey && privateKey && subject ? publicKey : un
 if (pushPublicKey) setVapidDetails(subject!, pushPublicKey, privateKey!);
 
 export const pushPartition = 'WEB_PUSH';
-const day = 86_400_000;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export const subscriptionKey = (endpoint: string) => `SUB#${hash(endpoint)}`;
 
@@ -109,7 +108,9 @@ export async function deliverMaintenancePush(
               TTL: 4 * 3600,
               timeout: 4000,
             });
-            await put(deliveryPk, deliverySk, { ttl: Math.floor((Date.now() + 400 * day) / 1000) });
+            await put(deliveryPk, deliverySk, {
+              ttl: Math.floor((Date.now() + 400 * MILLISECONDS_PER_DAY) / 1000),
+            });
           } catch (error) {
             const status = (error as { statusCode?: number }).statusCode;
             if (status === 404 || status === 410)

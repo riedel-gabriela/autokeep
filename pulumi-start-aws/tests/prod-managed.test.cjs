@@ -5,7 +5,6 @@ const { preview } = require('./fixtures/stack.cjs');
 test('independent production derives account-specific resources and uses configured OAuth and DNS', async () => {
   const { resources, options } = await preview(
     {
-      'autokeep:hostingEnabled': 'true',
       'autokeep:customDomainEnabled': 'true',
       'autokeep:domainName': 'cars.example.com',
       'autokeep:appOrigin': 'https://cars.example.com',

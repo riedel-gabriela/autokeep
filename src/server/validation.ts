@@ -1,11 +1,11 @@
 import { z } from 'zod';
 export const uuid = z.uuid();
-export const odometer = z.number().min(0).max(9_999_999.9).multipleOf(0.1);
+const odometer = z.number().min(0).max(9_999_999.9).multipleOf(0.1);
 export const pastDate = z.iso
   .datetime({ offset: true })
   .refine((v) => Date.parse(v) <= Date.now(), 'A data não pode estar no futuro.')
   .transform((value) => new Date(value).toISOString());
-export const oilType = z.enum(['MINERAL', 'SEMI_SYNTHETIC', 'SYNTHETIC']);
+const oilType = z.enum(['MINERAL', 'SEMI_SYNTHETIC', 'SYNTHETIC']);
 export const createVehicleSchema = z
   .object({
     name: z.string().trim().min(2).max(100),

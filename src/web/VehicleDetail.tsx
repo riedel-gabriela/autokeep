@@ -17,12 +17,12 @@ import type { DialogState } from './forms.js';
 
 export function VehicleDetail({
   vehicle: v,
-  org,
+  organizationId,
   onClose,
   onAction,
 }: {
   vehicle: Vehicle;
-  org: string;
+  organizationId: string;
   onClose: () => void;
   onAction: (state: DialogState) => void;
 }) {
@@ -35,7 +35,7 @@ export function VehicleDetail({
     setHistory(null);
     setError('');
     api<{ readings: Reading[]; oilChanges: OilChange[] }>(
-      `/organizations/${org}/vehicles/${v.id}/history`,
+      `/organizations/${organizationId}/vehicles/${v.id}/history`,
     )
       .then((data) => {
         if (active) setHistory(data);
@@ -46,7 +46,7 @@ export function VehicleDetail({
     return () => {
       active = false;
     };
-  }, [org, v.id, v.lastUpdateDate, v.lastOilChangeDate]);
+  }, [organizationId, v.id, v.lastUpdateDate, v.lastOilChangeDate]);
   function action(type: 'reading' | 'oil' | 'archive') {
     onClose();
     onAction({ type, vehicle: v });

@@ -89,7 +89,7 @@ export function App() {
   const [grid, setGrid] = useState(false);
   const requestGeneration = useRef(0);
   const garage = session?.memberships.find((membership) => membership.kind === 'PERSONAL');
-  const orgId = garage?.organizationId ?? '';
+  const organizationId = garage?.organizationId ?? '';
 
   useEffect(() => {
     api<Session>('/session')
@@ -104,12 +104,12 @@ export function App() {
   }, [toast]);
   const load = useCallback(
     async (silent = false) => {
-      if (!orgId) return;
+      if (!organizationId) return;
       const generation = ++requestGeneration.current;
       if (!silent) setBusy(true);
       setError('');
       try {
-        const base = `/organizations/${orgId}`;
+        const base = `/organizations/${organizationId}`;
         const [dashboard, audit, alerts] = await Promise.all([
           api<{ vehicles: Vehicle[] }>(`${base}/dashboard`),
           api<{ events: AuditEvent[] }>(`${base}/audit`),
@@ -127,7 +127,7 @@ export function App() {
         if (generation === requestGeneration.current) setBusy(false);
       }
     },
-    [orgId],
+    [organizationId],
   );
   useEffect(() => {
     setVehicles([]);
@@ -298,7 +298,7 @@ export function App() {
                       : 'Avisos e lembretes de manutenção.'}
               </p>
             </div>
-            {orgId && ['overview', 'vehicles'].includes(page) && (
+            {organizationId && ['overview', 'vehicles'].includes(page) && (
               <button className="button primary" onClick={() => setDialog({ type: 'create' })}>
                 <Plus size={18} />
                 Adicionar veículo
@@ -469,7 +469,10 @@ export function App() {
                           className="text-link"
                           onClick={async () => {
                             try {
-                              await write(`/organizations/${orgId}/notifications/read`, {});
+                              await write(
+                                `/organizations/${organizationId}/notifications/read`,
+                                {},
+                              );
                               await load(true);
                             } catch (e) {
                               setError(
@@ -539,9 +542,9 @@ export function App() {
       </nav>
       {dialog && (
         <ActionDialog
-          key={`${orgId}-${dialog.type}`}
+          key={`${organizationId}-${dialog.type}`}
           state={dialog}
-          org={orgId}
+          organizationId={organizationId}
           onClose={() => setDialog(null)}
           onSaved={saved}
         />
@@ -549,7 +552,7 @@ export function App() {
       {selectedVehicle && (
         <VehicleDetail
           vehicle={vehicles.find((v) => v.id === selectedVehicle.id) ?? selectedVehicle}
-          org={orgId}
+          organizationId={organizationId}
           onClose={() => setSelectedVehicle(null)}
           onAction={setDialog}
         />

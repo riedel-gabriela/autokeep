@@ -4,7 +4,7 @@ import { parseCookie } from 'cookie';
 import { rateLimit } from 'express-rate-limit';
 import { z, ZodError } from 'zod';
 import * as oidc from 'openid-client';
-import { enrichVehicle, type Membership, type Vehicle } from '../shared/domain.js';
+import { enrichVehicle, type Membership, type Reading, type Vehicle } from '../shared/domain.js';
 import { AppError, check } from './errors.js';
 import {
   get,
@@ -32,7 +32,7 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const now = () => new Date().toISOString();
 const userKey = (id: string) => `USER#${id}`;
 const orgKey = (id: string) => `ORG#${id}`;
-const carKey = (id: string) => `CAR#${id}`;
+const vehicleKey = (id: string) => `CAR#${id}`;
 const userPublic = (user: Record<string, any>) => ({
   id: user.id,
   name: user.name,
@@ -152,18 +152,23 @@ async function member(orgId: string, userId: string) {
   );
 }
 
-async function findCar(orgId: string, id: string) {
+async function findVehicle(orgId: string, id: string) {
   const car = await get(orgKey(orgId), `CAR#${id}`);
   check(car && !car.archivedAt, 404, 'VEHICLE_NOT_FOUND', 'Veículo não encontrado.');
   return car;
 }
 
-async function readings(id: string, limit?: number) {
-  return query(carKey(id), 'READING#', limit);
+async function vehicleReadings(id: string, limit?: number) {
+  return query(vehicleKey(id), 'READING#', limit);
 }
 
-async function presentCar(car: Record<string, any>): Promise<Vehicle> {
-  const history = await readings(car.id, 3);
+function presentReading(reading: Record<string, any>): Reading {
+  const { id, odometer, measuredAt, source } = reading;
+  return { id, odometer, measuredAt, source };
+}
+
+async function presentVehicle(car: Record<string, any>): Promise<Vehicle> {
+  const history = await vehicleReadings(car.id, 3);
   return enrichVehicle({
     id: car.id,
     organizationId: car.organizationId,
@@ -176,12 +181,7 @@ async function presentCar(car: Record<string, any>): Promise<Vehicle> {
     lastUpdateDate: car.lastUpdateDate,
     lastOilChangeKm: car.lastOilChangeKm,
     lastOilChangeDate: car.lastOilChangeDate,
-    historicalEntries: history.map((r) => ({
-      id: r.id,
-      odometer: r.odometer,
-      measuredAt: r.measuredAt,
-      source: r.source,
-    })),
+    historicalEntries: history.map(presentReading),
   });
 }
 
@@ -190,7 +190,7 @@ export async function runMaintenancePush() {
     const vehicles: Vehicle[] = [];
     for (const membership of await userMemberships(userId)) {
       for (const car of await query(orgKey(membership.organizationId), 'CAR#')) {
-        if (!car.archivedAt) vehicles.push(await presentCar(car));
+        if (!car.archivedAt) vehicles.push(await presentVehicle(car));
       }
     }
     return vehicles;
@@ -467,8 +467,7 @@ export function createApp() {
   });
   api.param('vehicleId', async (_req, res, next, raw) => {
     try {
-      res.locals.vehicleId = uuid.parse(raw);
-      res.locals.vehicle = await findCar(res.locals.organizationId, raw);
+      res.locals.vehicle = await findVehicle(res.locals.organizationId, uuid.parse(raw));
       next();
     } catch (error) {
       next(error);
@@ -479,7 +478,7 @@ export function createApp() {
   api.get(`${org}/dashboard`, async (_req, res) => {
     const all = await query(orgKey(res.locals.organizationId), 'CAR#');
     const visible = all.filter((vehicle) => !vehicle.archivedAt);
-    res.json({ vehicles: await Promise.all(visible.map(presentCar)) });
+    res.json({ vehicles: await Promise.all(visible.map(presentVehicle)) });
   });
   api.post(`${org}/vehicles`, async (req, res) => {
     const input = createVehicleSchema.parse(req.body);
@@ -505,14 +504,14 @@ export function createApp() {
       },
       true,
     );
-    await put(carKey(id), `READING#${time}#${randomUUID()}`, {
+    await put(vehicleKey(id), `READING#${time}#${randomUUID()}`, {
       id: randomUUID(),
       odometer: input.currentOdometer,
       measuredAt: time,
       source: 'MANUAL',
       actorId: userId,
     });
-    await put(carKey(id), `OIL#${input.lastOilChangeDate}#${randomUUID()}`, {
+    await put(vehicleKey(id), `OIL#${input.lastOilChangeDate}#${randomUUID()}`, {
       id: randomUUID(),
       odometer: input.lastOilChangeKm,
       changedAt: input.lastOilChangeDate,
@@ -522,7 +521,9 @@ export function createApp() {
     await audit(orgId, userId, 'VEHICLE_CREATED', id);
     res.status(201).json({ id });
   });
-  api.get(car, async (_req, res) => res.json({ vehicle: await presentCar(res.locals.vehicle) }));
+  api.get(car, async (_req, res) =>
+    res.json({ vehicle: await presentVehicle(res.locals.vehicle) }),
+  );
   api.post(`${car}/odometer`, async (req, res) => {
     const input = readingSchema.parse(req.body),
       v = res.locals.vehicle,
@@ -539,7 +540,7 @@ export function createApp() {
       'READING_OUT_OF_ORDER',
       'Use uma data posterior à última leitura.',
     );
-    await put(carKey(v.id), `READING#${time}#${randomUUID()}`, {
+    await put(vehicleKey(v.id), `READING#${time}#${randomUUID()}`, {
       id: randomUUID(),
       odometer: input.odometer,
       measuredAt: time,
@@ -564,7 +565,7 @@ export function createApp() {
       'OIL_CHANGE_OUT_OF_ORDER',
       'A troca deve ser posterior à última manutenção, sem reduzir a quilometragem.',
     );
-    const all = await readings(v.id);
+    const all = await vehicleReadings(v.id);
     const lower = all
       .filter((r) => Date.parse(r.measuredAt) <= Date.parse(input.changedAt))
       .sort((a, b) => Date.parse(b.measuredAt) - Date.parse(a.measuredAt))[0];
@@ -577,7 +578,7 @@ export function createApp() {
       'INCONSISTENT_ODOMETER',
       'A quilometragem da troca não corresponde às leituras registradas nessa data.',
     );
-    await put(carKey(v.id), `OIL#${input.changedAt}#${randomUUID()}`, {
+    await put(vehicleKey(v.id), `OIL#${input.changedAt}#${randomUUID()}`, {
       id: randomUUID(),
       odometer: input.odometer,
       changedAt: input.changedAt,
@@ -599,7 +600,7 @@ export function createApp() {
       );
       update.currentOdometer = input.odometer;
       update.lastUpdateDate = input.changedAt;
-      await put(carKey(v.id), `READING#${input.changedAt}#${randomUUID()}`, {
+      await put(vehicleKey(v.id), `READING#${input.changedAt}#${randomUUID()}`, {
         id: randomUUID(),
         odometer: input.odometer,
         measuredAt: input.changedAt,
@@ -613,13 +614,8 @@ export function createApp() {
   });
   api.get(`${car}/history`, async (_req, res) => {
     const v = res.locals.vehicle;
-    const rs = (await readings(v.id, 100)).map((r) => ({
-      id: r.id,
-      odometer: r.odometer,
-      measuredAt: r.measuredAt,
-      source: r.source,
-    }));
-    const oils = await query(carKey(v.id), 'OIL#', 100);
+    const readings = (await vehicleReadings(v.id, 100)).map(presentReading);
+    const oils = await query(vehicleKey(v.id), 'OIL#', 100);
     const oilChanges = await Promise.all(
       oils.map(async (o) => ({
         id: o.id,
@@ -629,7 +625,7 @@ export function createApp() {
         actorName: (await get(userKey(o.actorId), 'PROFILE'))?.name || '',
       })),
     );
-    res.json({ readings: rs, oilChanges });
+    res.json({ readings, oilChanges });
   });
   api.delete(car, async (_req, res) => {
     const v = res.locals.vehicle;
@@ -662,7 +658,7 @@ export function createApp() {
     const cars = (await query(orgKey(orgId), 'CAR#')).filter((vehicle) => !vehicle.archivedAt);
     const partition = `NOTIFY#${orgId}#${user.id}`;
     for (const car of cars) {
-      const v = await presentCar(car);
+      const v = await presentVehicle(car);
       if (v.status.level === 'OK' && !v.calibrationDue) continue;
       const event = `${v.id}:${v.lastOilChangeDate}:${v.status.level}:${v.calibrationDue}`;
       const id = digest(event),

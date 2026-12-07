@@ -1,6 +1,5 @@
 import { AlertCircle } from 'lucide-react';
-import type { Vehicle } from '../shared/domain.js';
-import { OIL_LABELS } from '../shared/domain.js';
+import { OIL_LABELS, OIL_LIMITS, type OilType, type Vehicle } from '../shared/domain.js';
 import { api, write } from './api.js';
 import { dayIso, Form, km, Modal, nowInput, todayInput } from './components.js';
 
@@ -9,10 +8,9 @@ export type DialogState =
 function OilOptions() {
   return (
     <>
-      {Object.entries(OIL_LABELS).map(([value, label]) => (
-        <option key={value} value={value}>
-          {label} ·{' '}
-          {value === 'MINERAL' ? '5.000' : value === 'SEMI_SYNTHETIC' ? '8.000' : '12.000'} km
+      {(Object.keys(OIL_LABELS) as OilType[]).map((type) => (
+        <option key={type} value={type}>
+          {OIL_LABELS[type]} · {km(OIL_LIMITS[type])} km
         </option>
       ))}
     </>
@@ -20,16 +18,16 @@ function OilOptions() {
 }
 export function ActionDialog({
   state,
-  org,
+  organizationId,
   onClose,
   onSaved,
 }: {
   state: DialogState;
-  org: string;
+  organizationId: string;
   onClose: () => void;
   onSaved: (message: string) => Promise<void>;
 }) {
-  const base = `/organizations/${org}`;
+  const base = `/organizations/${organizationId}`;
   const v = 'vehicle' in state ? state.vehicle : null;
   const finish = async (message: string) => {
     await onSaved(message);

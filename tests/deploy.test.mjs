@@ -36,7 +36,7 @@ test('CD blocks additional services, replacement, permissions and Lambda configu
   ])
     assert.throws(() => validateDeploymentPreview({ steps: [change] }, 'prod'));
 });
-test('CD rejects missing preview, foreign stack and static objects in dev', () => {
+test('CD rejects missing preview, foreign stacks and writes to a foreign bucket in dev', () => {
   assert.throws(() => validateDeploymentPreview({}, 'prod'));
   assert.throws(() => validateDeploymentPreview({ steps: [] }, 'prod'));
   assert.throws(() => validateDeploymentPreview({ steps: [step(lambda, 'api')] }, 'dev'));
@@ -47,7 +47,10 @@ test('CD rejects missing preview, foreign stack and static objects in dev', () =
     ...step(object, 'web-012345abcdef', 'create'),
     urn: 'urn:pulumi:dev::autokeep::aws:s3/bucketObjectv2:BucketObjectv2::web-012345abcdef',
   };
-  assert.throws(() => validateDeploymentPreview({ steps: [change] }, 'dev'));
+  const bucket = 'autokeep-dev-web-111122223333';
+  assert.throws(() => validateDeploymentPreview({ steps: [change] }, 'dev', bucket));
+  change.newState.inputs.bucket = bucket;
+  validateDeploymentPreview({ steps: [change] }, 'dev', bucket);
 });
 
 test('CD binds static writes to the existing bucket, including deletes', () => {

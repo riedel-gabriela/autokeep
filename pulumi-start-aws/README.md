@@ -32,10 +32,12 @@ O backend local pode solicitar senha de criptografia e não exige token Pulumi
 Cloud. Para usar seu próprio Cloud, use `pulumi login https://api.pulumi.com`
 e inicialize `SUA_ORGANIZACAO/autokeep/dev` em vez da stack local.
 
-Plano esperado: tabela DynamoDB, role e policy IAM, grupo de logs com retenção
-de 7 dias, Lambda, Function URL e duas permissões. São 8 recursos AWS, além da
-stack/provider. O zip inclui API e frontend. A tabela usa 5 RCU/5 WCU e TTL;
-Lambda usa Node.js 24, 256 MB. Dev não cria CDN, bucket, API Gateway, DNS ou OAuth.
+O plano inclui S3 privado com OAC, CloudFront, API Gateway HTTP, Lambda, DynamoDB,
+role/policies IAM e grupo de logs. O CloudFront entrega o frontend e envia
+`/api/*` ao API Gateway. A quantidade de recursos varia com os arquivos do build.
+Dev usa a URL emitida pelo CloudFront e o botão **Entrar** abre a conta de teste.
+Produção usa Google OAuth e admite domínio próprio e certificado ACM. A tabela
+usa 5 RCU/5 WCU e TTL. A Lambda usa Node.js 24 e 256 MB.
 
 Não exige `accountId`, `roleArn`, nomes de recursos ou imports. Se houver outro
 AutoKeep na sua conta, isole os nomes **antes da criação**:
@@ -63,15 +65,15 @@ por padrão. Destroy apaga os dados e recursos, mantendo o cadastro da stack.
 Um novo up recria o banco vazio; não recupera dados. `npm run down`, na raiz,
 para somente os containers Docker e preserva o volume local.
 
-A Lambda dev deriva a origem HTTPS da Function URL do contexto emitido pela
-AWS na primeira requisição, sem confiar em headers fornecidos pelo cliente.
-O botão Entrar abre somente a conta compartilhada de teste.
+A saída `appUrl` vem do CloudFront e já é configurada como origem permitida na
+Lambda dev, inclusive para o push opcional. O primeiro up pode demorar enquanto
+o CloudFront propaga a distribuição.
 
 ## Permissões necessárias
 
 A identidade do operador e a execution role são diferentes. O operador precisa
-de leitura/provisionamento dos recursos DynamoDB, IAM, CloudWatch Logs, Lambda,
-Function URL e permissões, incluindo `iam:PassRole`. Políticas organizacionais
+de leitura/provisionamento de S3, CloudFront, API Gateway, DynamoDB, CloudWatch
+Logs, Lambda e IAM, incluindo `iam:PassRole`. Políticas organizacionais
 podem restringir essas operações. A role criada para a aplicação tem acesso
 somente aos itens da tabela e aos logs desse ambiente.
 
@@ -88,21 +90,21 @@ No seu backend, a partir desta pasta:
 ```sh
 pulumi stack init prod
 pulumi config set aws:region us-east-1 --stack prod
-pulumi config set autokeep:hostingEnabled true --stack prod
 pulumi config set autokeep:appOrigin https://SEU_DOMINIO --stack prod
 pulumi config set autokeep:googleClientId SEU_CLIENT_ID --stack prod
-pulumi config set autokeep:googleClientSecretArn ARN_DO_SEU_SEGREDO --stack prod
+pulumi config set autokeep:googleClientSecretArn ARN_DO_SEU_SEGREDO --plaintext --stack prod
 pulumi config set autokeep:customDomainEnabled true --stack prod
 pulumi config set autokeep:domainName SEU_DOMINIO --stack prod
 pulumi preview --stack prod --diff
 ```
 
-Substitua os placeholders por sua configuração. HostedZoneId é opcional: se
+Substitua os placeholders por sua configuração. O ARN identifica o segredo e
+pode ficar em texto simples. O valor do segredo fica no Secrets Manager. HostedZoneId é opcional: se
 informado, importa a zona pública existente; caso contrário, propõe nova zona,
 cuja delegação deve ser feita no DNS pai. ACM aguarda validação DNS.
-Hosting cria S3 privado/OAC, CloudFront e API Gateway HTTP. Esses serviços,
-Route 53 e Secrets Manager podem gerar cobranças; revise o custo antes do up.
-A avaliação dev dispensa todos eles.
+S3, CloudFront e API Gateway podem gerar cobrança em ambas as stacks. Domínio
+customizado e o segredo OAuth acrescentam Route 53 e Secrets Manager em prod.
+Revise o custo antes de aplicar. O workflow de avaliação só executa preview.
 
 Sem domínio próprio, use `customDomainEnabled=false`; a origem/callback OAuth
 precisa corresponder à URL CloudFront final. O primeiro provisionamento pode
@@ -148,8 +150,16 @@ pulumi preview --stack "$PULUMI_STACK_PREFIX/prod" --diff
 pulumi up --stack "$PULUMI_STACK_PREFIX/prod"
 ```
 
-A adoção importa tabela, Lambda, URL/permissões existentes e usa role externa
-**da mesma conta**. AccountId restringe o provider à conta esperada. Não serve
+A adoção importa tabela e Lambda existentes e usa role externa **da mesma
+conta**. Em dev adotado, a Function URL legada e suas permissões continuam
+protegidas no estado durante a migração. O novo endereço é `appUrl`, e a Lambda
+passa a servir somente a API. Em dev independente provisionado na versão antiga,
+o preview pode propor a exclusão da Function URL e das permissões antigas.
+Revise o plano para confirmar que a migração preserva a tabela e a Lambda.
+O deploy automático bloqueia mudanças de infraestrutura, então a primeira
+migração deve ser aplicada manualmente após aprovação de custos.
+
+AccountId restringe o provider à conta esperada. Não serve
 para reconstruir uma conta vazia. Protect/retainOnDelete continuam preservando
 os recursos adotados: não use destroy para pausar essa implantação nem retire
 proteções para contornar erros. Para somente inspecionar uma desativação:
@@ -160,18 +170,17 @@ pulumi destroy --stack "$PULUMI_STACK_PREFIX/dev" --preview-only --diff
 
 ## Opções
 
-| Configuração autokeep                                      | Uso                                                                                                     |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| resourcePrefix                                             | autokeep por padrão; 2–30 caracteres minúsculos, números ou hífen                                       |
-| adoptExisting                                              | false por padrão; imports apenas quando true                                                            |
-| accountId / roleArn                                        | Opcionais/ausentes na instalação independente; exigidos na adoção                                       |
-| tableName / functionName                                   | Nomes derivados do prefixo/stack; compatibilidade com configurações antigas                             |
-| protectResources                                           | false em dev independente; true em prod/adoção. RetainOnDelete somente na adoção                        |
-| hostingEnabled                                             | false em dev; true em prod                                                                              |
-| customDomainEnabled / domainName / hostedZoneId            | DNS/ACM opcionais em prod; hostedZoneId adota zona existente                                            |
-| appOrigin                                                  | Origem HTTPS da aplicação; obrigatória em prod                                                          |
-| googleClientId / googleClientSecretArn                     | Configuração OAuth própria, obrigatória em prod                                                         |
-| pushEnabled / pushPublicKey / pushPrivateKey / pushSubject | Push opcional em dev. Chave privada como secret Pulumi; configure appOrigin com appUrl antes de agendar |
+| Configuração autokeep                                      | Uso                                                                              |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| resourcePrefix                                             | autokeep por padrão; 2–30 caracteres minúsculos, números ou hífen                |
+| adoptExisting                                              | false por padrão; imports apenas quando true                                     |
+| accountId / roleArn                                        | Opcionais/ausentes na instalação independente; exigidos na adoção                |
+| tableName / functionName                                   | Nomes derivados do prefixo/stack; compatibilidade com configurações antigas      |
+| protectResources                                           | false em dev independente; true em prod/adoção. RetainOnDelete somente na adoção |
+| customDomainEnabled / domainName / hostedZoneId            | DNS/ACM opcionais em prod; hostedZoneId adota zona existente                     |
+| appOrigin                                                  | Origem HTTPS em prod; dev deriva da URL CloudFront                               |
+| googleClientId / googleClientSecretArn                     | Configuração OAuth própria, obrigatória em prod                                  |
+| pushEnabled / pushPublicKey / pushPrivateKey / pushSubject | Push opcional em dev. Chave privada como secret Pulumi                           |
 
 Testes, previews e limites: [validação](../docs/validation.md).
 Configuração de Actions: [CI/CD](../docs/continuous-deployment.md).
