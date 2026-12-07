@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type FormEvent } from 'react';
 import { Check, ChevronRight, Gauge, LoaderCircle, X } from 'lucide-react';
-import type { Vehicle } from '../shared/domain.js';
+import { OIL_LIMITS, type Vehicle } from '../shared/domain.js';
 
 export const km = (n: number) => Math.max(0, Math.round(n)).toLocaleString('pt-BR');
 export const date = (value: string, options?: Intl.DateTimeFormatOptions) =>
@@ -19,9 +19,9 @@ export const nowInput = () => {
   return d.toISOString().slice(0, 19);
 };
 export const dayIso = (s: string) => new Date(`${s}T00:00:00`).toISOString();
-export function Brand({ light = false }: { light?: boolean }) {
+export function Brand() {
   return (
-    <a href="/" className={`brand ${light ? 'light' : ''}`} aria-label="AutoKeep, início">
+    <a href="/" className="brand" aria-label="AutoKeep, início">
       <img className="brand-mark" src="/autokeep-mark.svg" width="43" height="43" alt="" />
       <span className="brand-name">
         Auto<span>Keep</span>
@@ -176,8 +176,7 @@ export function Form({
   );
 }
 export function Progress({ vehicle }: { vehicle: Vehicle }) {
-  const limit =
-    vehicle.oilType === 'MINERAL' ? 5000 : vehicle.oilType === 'SEMI_SYNTHETIC' ? 8000 : 12000;
+  const limit = OIL_LIMITS[vehicle.oilType];
   const percent = Math.min(
     100,
     Math.max(0, (1 - vehicle.status.distanceRemainingKm / limit) * 100),

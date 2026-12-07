@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 
 const endpoint = new URL(process.env.DYNAMODB_ENDPOINT || 'http://127.0.0.1:18000');
 if (endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(endpoint.hostname))
   throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
+const origin = process.env.AUTOKEEP_TEST_ORIGIN || 'https://autokeep-test.cloudfront.net';
 Object.assign(process.env, {
   NODE_ENV: 'development',
   DEV_LOGIN_ENABLED: 'true',
@@ -17,7 +18,7 @@ Object.assign(process.env, {
   AWS_SECRET_ACCESS_KEY: 'local',
   DYNAMODB_ENDPOINT: endpoint.href,
   DYNAMODB_TABLE: `autokeep-lambda-test-${Date.now()}`,
-  APP_ORIGIN: '',
+  APP_ORIGIN: origin,
 });
 for (const name of [
   'AWS_SESSION_TOKEN',
@@ -29,15 +30,13 @@ for (const name of [
 ])
   delete process.env[name];
 
-test('built Lambda starts fresh dev, serves the UI, accepts its AWS origin, rejects foreign origins and persists a vehicle', async (t) => {
+test('packaged Lambda handles API Gateway requests, accepts the CDN origin and persists a vehicle', async (t) => {
   const { ensureLocalTable } = await import('../../src/server/dynamo.js');
   await ensureLocalTable();
   const directory = mkdtempSync(join(tmpdir(), 'autokeep-lambda-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   copyFileSync('dist/lambda/index.js', join(directory, 'index.cjs'));
-  symlinkSync(resolve('dist/web'), join(directory, 'web'), 'dir');
   const { handler } = createRequire(import.meta.url)(join(directory, 'index.cjs'));
-  const origin = 'https://abc123.lambda-url.us-east-1.on.aws';
   const request = (
     path: string,
     method = 'GET',
@@ -47,17 +46,15 @@ test('built Lambda starts fresh dev, serves the UI, accepts its AWS origin, reje
   ) =>
     handler({
       rawPath: path,
-      requestContext: { domainName: new URL(origin).hostname, http: { method } },
+      requestContext: { domainName: 'test.execute-api.us-east-1.amazonaws.com', http: { method } },
       headers: { origin: requestOrigin, 'content-type': 'application/json' },
       cookies: cookie ? [cookie] : [],
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   const json = (response: { body: string }) =>
     JSON.parse(Buffer.from(response.body, 'base64').toString());
-  const page = await request('/');
-  assert.equal(page.statusCode, 200);
-  assert.match(Buffer.from(page.body, 'base64').toString(), /<html/);
-  assert.equal(process.env.APP_ORIGIN, origin);
+  assert.equal((await request('/')).statusCode, 404);
+  assert.equal((await request('/api/health')).statusCode, 200);
   assert.equal(
     (await request('/api/auth/dev-login', 'POST', {}, '', 'https://untrusted.example')).statusCode,
     403,

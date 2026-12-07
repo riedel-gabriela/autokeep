@@ -10,7 +10,7 @@ assert.ok(
     !url.username &&
     !url.password &&
     url.protocol === 'https:' &&
-    (stack === 'prod' || /^https:\/\/[a-z0-9]+\.lambda-url\.us-east-1\.on\.aws$/.test(origin)),
+    (stack === 'prod' || /^https:\/\/[a-z0-9]+\.cloudfront\.net$/.test(origin)),
   'URL fora do ambiente esperado.',
 );
 const expectedAssets = [
